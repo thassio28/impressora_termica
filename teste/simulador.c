@@ -56,6 +56,8 @@ static long impresso_passo[MAX_LINHAS];    /* passos do motor no envio */
 static int n_impresso = 0;
 static long passos_motor = 0;
 static int max_pontos_envio = 0;
+static int pulsos[MAX_LINHAS];          /* pulsos DST recebidos por envio */
+static int envio_com_dst = 0;           /* envios feitos com DST ativo */
 static uint8_t linha_cab[48];
 static int n_cab = 0;
 static int erro_dord = 0;
@@ -112,7 +114,10 @@ static uint8_t spi_byte(uint8_t b)
             pontos += __builtin_popcount(linha_cab[i]);
         if (pontos > max_pontos_envio)
             max_pontos_envio = pontos;
+        if (TCCR0A & ((1 << COM0B0) | (1 << COM0B1)))
+            envio_com_dst++;
         if (n_impresso < MAX_LINHAS) {
+            pulsos[n_impresso] = 0;
             impresso_passo[n_impresso] = passos_motor;
             memcpy(impresso[n_impresso++], linha_cab, 48);
         }
@@ -299,6 +304,9 @@ static int imprimir_ate_fim(void)
         TIMER0_OVF_vect();
         if ((PORTC & 0x0F) != antes && (PORTC & 0x0F))
             passos_motor++;
+        /* periodo com DST conectado: a ultima linha enviada recebe um pulso */
+        if (imprimindo && (TCCR0A & ((1 << COM0B0) | (1 << COM0B1))) && n_impresso)
+            pulsos[n_impresso - 1]++;
         passos++;
     }
     montar_papel();
@@ -309,7 +317,24 @@ static int imprimir_ate_fim(void)
     return (int)passos;
 }
 
-static void reiniciar_impresso(void) { n_impresso = 0; n_cab = 0; passos_motor = 0; max_pontos_envio = 0; }
+static void reiniciar_impresso(void) { n_impresso = 0; n_cab = 0; passos_motor = 0; max_pontos_envio = 0; envio_com_dst = 0; }
+
+/* cada envio durante a impressao deve receber exatamente 2 pulsos, e nenhum
+ * envio pode acontecer com o DST ativo. O primeiro envio (limpa o latch) e o
+ * ultimo (antes de parar) sao ignorados. */
+static int conferir_pulsos(const char *nome)
+{
+    int erros = 0;
+    for (int i = 1; i < n_impresso - 1; i++)
+        if (pulsos[i] != 2)
+            erros++;
+    if (erros || envio_com_dst) {
+        printf("FALHA (%s): %d envios sem 2 pulsos, %d envios com DST ativo\n",
+               nome, erros, envio_com_dst);
+        return 1;
+    }
+    return 0;
+}
 
 int main(int argc, char **argv)
 {
@@ -322,6 +347,7 @@ int main(int argc, char **argv)
     PORTB = (1 << LAT_PIN) | (1 << LED_PIN) | 1;
     spi_init();
     carregar_fonte(0);
+    selecionar_densidade(DENSIDADE_PADRAO);
     oled_ok = oled_init();
     menu_desenhar();
     salvar_oled("saida/oled_menu.pbm");
@@ -355,6 +381,7 @@ int main(int argc, char **argv)
             printf("FALHA: mais de %d pontos acionados juntos\n", MAX_PONTOS);
             falhas++;
         }
+        falhas += conferir_pulsos("texto");
         sprintf(nome, "saida/texto_fonte%u.pbm", f);
         salvar_impresso(nome);
 
@@ -397,6 +424,16 @@ int main(int argc, char **argv)
     }
 
     n_resposta = 0;
+    host_enviar("\x1b" "D7", 3);
+    processar_tudo();
+    printf("densidade 7: %s", resposta);
+    if (OCR0B != TIMER0_TOPO - (DST_BASE_US + 7 * DST_PASSO_US) / 8) {
+        printf("FALHA: OCR0B = %u\n", OCR0B);
+        falhas++;
+    }
+    printf("DST: OCR0B=%u -> pulso de %u us\n", OCR0B, (TIMER0_TOPO - OCR0B) * 8);
+
+    n_resposta = 0;
     host_enviar("\x1bS", 2);
     processar_tudo();
     printf("status: %s", resposta);
@@ -412,6 +449,7 @@ int main(int argc, char **argv)
         printf("FALHA: mais de %d pontos acionados juntos\n", MAX_PONTOS);
         falhas++;
     }
+    falhas += conferir_pulsos("bitmap");
     salvar_impresso("saida/bitmap.pbm");
     {
         /* confere linha a linha no papel: avanco inicial e depois o bitmap */

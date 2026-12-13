@@ -28,7 +28,8 @@
  *                    Responde "OK" ao terminar ou "ERRO ..." em caso de falha.
  *  ESC 'P' n         imprime o bitmap do slot n
  *  ESC 'V' n         mostra o bitmap do slot n no display
- *  ESC 'S'           responde "FONTE=f SLOT=s SLOTS=10000000" (1 = ocupado)
+ *  ESC 'D' n         densidade de impressao n ('0'..'9'), largura do pulso DST
+ *  ESC 'S'           responde "FONTE=f SLOT=s SLOTS=10000000 DENSIDADE=d DST=..us"
  *  ESC = 0x1B. Veja tools/enviar.py.
  */
 
@@ -59,6 +60,19 @@
  * esse limite; aumentar deixa a impressao mais rapida, se a fonte aguentar
  * (384 = sem divisao). */
 #define MAX_PONTOS             45
+
+/* Largura do pulso DST (aquecimento), ajustavel pela "densidade" 0..9 no menu
+ * ou pelo comando ESC 'D' n, salva na EEPROM:
+ *   largura = DST_BASE_US + densidade * DST_PASSO_US
+ *   0 -> 350 us (igual a V1), 5 -> 600 us (padrao), 9 -> 800 us
+ * Datasheet (tabela 3-13): ~6,5-7,5 V, ~1000 passos/s, cabeca a 20-30 C
+ * -> 0,5 a 0,65 ms. O pulso cabe em um periodo do Timer0 (928 us) e o
+ * datasheet exige W >= t + 500 us (W = 2 passos = 1856 us). */
+#define DST_BASE_US            350
+#define DST_PASSO_US           50
+#define NUM_DENSIDADES         10
+#define DENSIDADE_PADRAO       5
+#define TIMER0_TOPO            115  /* periodo do passo = 116 x 8 us = 928 us */
 
 #define TEXTO_MAX              480
 #define RX_TAM                 512  /* potencia de 2 */
@@ -110,6 +124,7 @@ static uint8_t oled_ok = 0;
  * recusa o arquivo ("muito grande"). EEPROM apagada = 0xFF -> valores padrao. */
 #define EE_FONTE  ((uint8_t *)0)
 #define EE_SLOT   ((uint8_t *)1)
+#define EE_DENSIDADE ((uint8_t *)2)
 
 /* ---- impressao ---- */
 enum { JOB_NADA, JOB_TEXTO, JOB_BITMAP };
@@ -124,6 +139,7 @@ static uint8_t fase;
 static uint8_t avanco;
 static uint8_t cont = 0;         /* passo do motor */
 static uint8_t n_lat = 0;
+static uint8_t densidade = DENSIDADE_PADRAO;
 static uint8_t resto_linha = 0;  /* ainda ha pontos da linha atual a imprimir */
 static uint8_t segurar_motor = 0;
 
@@ -515,7 +531,10 @@ ISR(TIMER0_OVF_vect)
         PORTC = (PORTC & 0xF0) | passo[cont];
         cont = (cont + 1) & 7;
     }
-    TCCR0A ^= (1 << COM0B0) | (1 << COM0B1);   /* DST a cada 2 periodos */
+    /* DST liga em periodos alternados. A linha seguinte e enviada sempre num
+     * periodo SEM DST (ver iniciar_impressao), assim o LAT nunca cai no meio
+     * de um pulso; cada linha recebe os 2 pulsos dos periodos seguintes. */
+    TCCR0A ^= (1 << COM0B0) | (1 << COM0B1);
     if (++n_lat >= PASSOS_POR_LINHA) {
         n_lat = 0;
         proxima_linha();
@@ -558,7 +577,9 @@ static uint8_t iniciar_impressao(uint8_t tipo)
     fase = FASE_INICIO;
     avanco = LINHAS_AVANCO_INICIO;
     cont = 0;
-    n_lat = 0;
+    /* comeca em 1: o envio (4o overflow contado) cai num periodo com o DST
+     * desconectado (o 1o overflow desliga o DST, o 2o liga, o 3o desliga) */
+    n_lat = 1;
     resto_linha = 0;
     segurar_motor = 0;
     cancelar = 0;
@@ -601,6 +622,21 @@ static void selecionar_fonte(uint8_t n)
 {
     carregar_fonte(n);
     eeprom_update_byte(EE_FONTE, fonte_sel);
+}
+
+/* largura do DST: pulso do compare (OCR0B) ate o topo (OCR0A), 8 us por tick */
+static void selecionar_densidade(uint8_t d)
+{
+    if (d >= NUM_DENSIDADES)
+        d = DENSIDADE_PADRAO;
+    densidade = d;
+    OCR0B = TIMER0_TOPO - (DST_BASE_US + d * DST_PASSO_US) / 8;
+}
+
+static void salvar_densidade(uint8_t d)
+{
+    selecionar_densidade(d);
+    eeprom_update_byte(EE_DENSIDADE, densidade);
 }
 
 static void selecionar_slot(uint8_t s)
@@ -886,7 +922,7 @@ static void acao_avancar(void)
 
 enum {
     M_IMP_TEXTO, M_FONTE, M_VER_TEXTO, M_IMP_BMP, M_SLOT, M_VER_BMP,
-    M_RECEBER, M_AVANCAR, M_TOTAL
+    M_RECEBER, M_DENSIDADE, M_AVANCAR, M_TOTAL
 };
 
 enum { TELA_MENU, TELA_PREVIA };
@@ -911,6 +947,10 @@ static void menu_rotulo(uint8_t item, char *s)
         break;
     case M_VER_BMP:   copiar_P(s, PSTR("Ver bitmap")); break;
     case M_RECEBER:   copiar_P(s, PSTR("Receber bitmap")); break;
+    case M_DENSIDADE:
+        copiar_P(s, PSTR("Densidade: "));
+        numero_texto(densidade, s + strlen(s));
+        break;
     default:          copiar_P(s, PSTR("Avancar papel")); break;
     }
 }
@@ -975,6 +1015,10 @@ static void menu_selecionar(void)
         break;
     case M_VER_BMP:   previa_abrir(JOB_BITMAP); break;
     case M_RECEBER:   receber_bitmap(slot_sel, TEMPO_INICIO_MENU); break;
+    case M_DENSIDADE:
+        salvar_densidade(densidade + 1 < NUM_DENSIDADES ? densidade + 1 : 0);
+        menu_desenhar();
+        break;
     case M_AVANCAR:   acao_avancar(); break;
     }
 }
@@ -1041,6 +1085,11 @@ static void responder_status(void)
     uart_P(PSTR(" SLOTS="));
     for (s = 0; s < NUM_SLOTS; s++)
         uart_tx(slot_ocupado(s) ? '1' : '0');
+    uart_P(PSTR(" DENSIDADE="));
+    uart_num(densidade);
+    uart_P(PSTR(" DST="));
+    uart_num((uint16_t)(TIMER0_TOPO - OCR0B) * 8);
+    uart_P(PSTR("us"));
     uart_P(PSTR("\r\n"));
 }
 
@@ -1059,7 +1108,7 @@ static void processar_serial(void)
         if (estado == 1) {          /* byte depois do ESC */
             estado = 0;
             switch (b) {
-            case 'B': case 'P': case 'F': case 'V':
+            case 'B': case 'P': case 'F': case 'V': case 'D':
                 comando = b;
                 estado = 2;
                 break;
@@ -1096,6 +1145,16 @@ static void processar_serial(void)
                         menu_desenhar();
                 } else {
                     uart_P(PSTR("ERRO fonte\r\n"));
+                }
+                break;
+            case 'D':
+                if (b < NUM_DENSIDADES) {
+                    salvar_densidade(b);
+                    uart_P(PSTR("OK\r\n"));
+                    if (tela == TELA_MENU && !msg_ativa)
+                        menu_desenhar();
+                } else {
+                    uart_P(PSTR("ERRO densidade\r\n"));
                 }
                 break;
             case 'V':
@@ -1203,9 +1262,9 @@ int main(void)
            | (1 << ADPS2) | (1 << ADIE);
     ADCSRB = (1 << ADTS2);
 
-    /* Timer0: motor + DST (mesmos valores da V1), parado */
-    OCR0A = 115;                       /* periodo do passo */
-    OCR0B = 70;                        /* largura do DST */
+    /* Timer0: motor + DST (periodo igual a V1), parado */
+    OCR0A = TIMER0_TOPO;               /* periodo do passo */
+    selecionar_densidade(eeprom_read_byte(EE_DENSIDADE));   /* largura do DST (OCR0B) */
     TCCR0A = 0;
     TCCR0B = 0;
     TIMSK0 = (1 << TOIE0);

@@ -57,6 +57,7 @@ Opções do menu:
 - **Slot:** troca o slot da memória.
 - **Ver bitmap**
 - **Receber bitmap:** espera o bitmap pela serial.
+- **Densidade:** largura do pulso de aquecimento, de 0 (350 µs, claro) a 9 (800 µs, escuro). O padrão é 5 (600 µs) e a escolha fica salva na EEPROM.
 - **Avançar papel**
 
 Durante a impressão, um clique longo cancela. Sem display, o botão funciona como na V1 e imprime o texto.
@@ -97,7 +98,8 @@ python3 tools/enviar.py --porta COM3 --fonte 2 --texto "Ola mundo" --imprimir-te
 | ESC `B` n | recebe bitmap no slot n (`0`..`7`): responde `PRONTO`, recebe 9600 bytes, responde `OK` |
 | ESC `P` n | imprime o bitmap do slot n |
 | ESC `V` n | mostra o bitmap do slot n no display |
-| ESC `S` | responde `FONTE=f SLOT=s SLOTS=00000000` (1 = slot ocupado) |
+| ESC `D` n | densidade n (`0`..`9`): pulso DST de 350 a 800 µs |
+| ESC `S` | responde `FONTE=f SLOT=s SLOTS=00000000 DENSIDADE=d DST=...us` (1 = slot ocupado) |
 
 As impressões respondem `OK`, `CANCELADO`, `ERRO sem papel` ou `ERRO temperatura`.
 

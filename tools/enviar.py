@@ -17,6 +17,9 @@ Exemplos:
   # texto, fonte e impressao
   python3 enviar.py --porta COM3 --fonte 2 --texto "Ola mundo" --imprimir-texto
 
+  # densidade (largura do pulso de aquecimento): 0 = claro ... 9 = escuro
+  python3 enviar.py --porta COM3 --densidade 6 --imprimir-texto
+
   # imprime um bitmap ja gravado / consulta o estado
   python3 enviar.py --porta COM3 --imprimir-slot 1
   python3 enviar.py --porta COM3 --status
@@ -172,6 +175,8 @@ def main():
     ap.add_argument("--salvar", help="salva o bitmap convertido (.bin) e uma previa (.png)")
     ap.add_argument("--texto", help="texto a enviar (use \\n para quebrar linha)")
     ap.add_argument("--fonte", type=int, help="seleciona a fonte (0..3)")
+    ap.add_argument("--densidade", type=int,
+                    help="largura do pulso: 0 (350 us, claro) a 9 (800 us, escuro), padrao 5")
     ap.add_argument("--imprimir-texto", action="store_true")
     ap.add_argument("--status", action="store_true")
     a = ap.parse_args()
@@ -193,6 +198,8 @@ def main():
     imp = Impressora(a.porta)
     if a.fonte is not None:
         imp.comando(b"F" + str(a.fonte).encode())
+    if a.densidade is not None:
+        imp.comando(b"D" + str(a.densidade).encode())
     if a.texto:
         imp.texto(a.texto)
     if dados is not None:

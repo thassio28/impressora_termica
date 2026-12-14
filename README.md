@@ -48,7 +48,7 @@ Novas funções: display OLED SSD1306 128x64 (I2C) com menu, seleção de fonte,
 | `tools/gerar_fonte.py` | gera novas fontes no formato do `font.h` |
 | `teste/` | simulador no PC: roda o firmware com memória, cabeça e display simulados |
 
-No MPLAB X, adicione `spi_flash.c` e `oled.c` ao projeto junto com o `main.c`. Também dá para compilar com `make` (avr-gcc). Ocupa cerca de 22 KB de flash e 1,4 KB de RAM.
+No MPLAB X, adicione `spi_flash.c` e `oled.c` ao projeto junto com o `main.c`. Também dá para compilar com `make` (avr-gcc). Ocupa cerca de 23,6 KB de flash e 1,4 KB de RAM.
 
 ### Uso pelo botão (com display)
 
@@ -61,10 +61,11 @@ Opções do menu:
 - **Fonte:** troca a fonte. A escolha fica salva na EEPROM.
 - **Ver texto:** pré-visualização. Clique curto vai para a próxima tela, clique longo volta ao menu.
 - **Imprimir bitmap**
-- **Slot:** troca o slot da memória.
-- **Ver bitmap**
-- **Receber bitmap:** espera o bitmap pela serial.
+- **Slot:** troca o slot da memória (0 a 15). Mostra o tamanho do bitmap gravado, por exemplo `Slot 10 384x720`.
+- **Ver bitmap:** imagens compridas aparecem em várias telas. Clique curto vai para a próxima tela, clique longo volta ao menu.
+- **Receber bitmap:** espera um bitmap 320x240 (9600 bytes) pela serial. Para outros tamanhos, use o `enviar.py` (comando ESC `G`).
 - **Densidade:** largura do pulso de aquecimento, de 0 (350 µs, claro) a 9 (800 µs, escuro). O padrão é 5 (600 µs) e a escolha fica salva na EEPROM.
+- **Calibrar DST:** imprime a régua de calibração (veja abaixo).
 - **Avançar papel**
 
 Durante a impressão, um clique longo cancela. Sem display, o botão funciona como na V1 e imprime o texto.
@@ -82,31 +83,69 @@ O texto quebra a linha entre palavras e aceita `\n`. Letras acentuadas (UTF-8) s
 
 ### Bitmap
 
-- **Formato:** 320x240 pixels, 1 bit por pixel (8 pixels por byte), linha a linha, MSB = pixel da esquerda, 1 = ponto preto, total de 9600 bytes. É o formato "horizontal" do image2cpp.
-- **Slots:** 8 slots de 12 KB na memória.
+- **Formato:** 1 bit por pixel (8 pixels por byte), linha a linha, MSB = pixel da esquerda, 1 = ponto preto. É o formato "horizontal" do image2cpp.
+- **Tamanhos:**
+  - largura múltipla de 8, de 8 a 384 pontos (384 = cabeça inteira, 48 mm);
+  - comprimento até 2725 linhas (8 linhas por mm, ~340 mm);
+  - o clássico é 320x240 (9600 bytes, 40 x 30 mm);
+  - imagem grande "em pé": 384x720 = 34560 bytes, 48 x 90 mm;
+  - imagens mais estreitas que a cabeça são centralizadas.
+- **Slots:** 16 slots de 128 KB na memória de 2 MB. A primeira página (256 bytes) de cada slot guarda o cabeçalho com largura e altura, e os dados vêm em seguida. Bitmaps gravados com o firmware anterior (slots de 12 KB) precisam ser enviados de novo.
 - **Recepção:** os dados chegam pela UART num buffer circular de 512 bytes na RAM e são gravados na memória de 256 em 256 bytes (uma página). O tráfego da UART é controlado com XON/XOFF.
-- **Impressão:** cada linha é lida da memória e enviada à cabeça centralizada (32 pontos de margem de cada lado).
+- **Impressão:** cada linha é lida da memória e enviada à cabeça centralizada. Um 384x720 leva cerca de 3 s se for claro e até ~15 s se for escuro, por causa da divisão em partes.
 - **SPI compartilhado:** a memória e a cabeça usam o mesmo SPI. Durante a impressão o SPI só é usado dentro da interrupção do Timer0, e o /CS da memória fica em nível alto quando os dados vão para a cabeça.
 - **Limite de pontos:** linhas com mais de 45 pontos (limite do datasheet) são impressas em partes, com o motor parado. O valor pode ser ajustado em `MAX_PONTOS` no `main.c`.
 
 ```
 pip install pyserial pillow
 python3 tools/enviar.py --porta COM3 --bitmap foto.jpg --slot 0 --imprimir
+python3 tools/enviar.py --porta COM3 --bitmap paisagem.jpg --grande --slot 10 --imprimir
+python3 tools/enviar.py --porta COM3 --bitmap foto.jpg --largura 384 --altura 720 --slot 3
 python3 tools/enviar.py --porta COM3 --fonte 2 --texto "Ola mundo" --imprimir-texto
 ```
 
-### Protocolo serial (9600 8N1, ESC = 0x1B)
+Com `--grande` a imagem fica com 384 de largura e o comprimento que a proporção pedir. Imagens deitadas são giradas para o lado comprido ficar ao longo do papel (`--nao-girar` evita isso). `--salvar x.bin` converte sem enviar e gera uma prévia `x.png`.
+
+### Régua de calibração do DST
+
+Mede como o seu papel responde à largura do pulso de aquecimento. É a base para decidir se vale a pena a escala de cinza.
+
+```
+python3 tools/enviar.py --porta COM3 --calibrar
+```
+
+Também dá pelo menu, em **Calibrar DST**, ou com ESC `C`. São impressas 16 faixas, com pulso de 152 a 872 µs em passos de 48 µs. Cada faixa tem:
+
+- o rótulo com o pulso, impresso com a densidade normal;
+- uma barra sólida;
+- uma barra xadrez 50%, com o mesmo pulso.
+
+No título sai também a leitura do termistor (`ADC=`; quanto maior, mais fria a cabeça).
+
+A régua tem cerca de 100 mm. Fotografe ou escaneie com luz uniforme e veja:
+
+- a partir de qual pulso a barra começa a marcar;
+- onde ela satura (para de escurecer);
+- quantos tons diferentes aparecem entre esses dois pontos.
+
+### Protocolo serial (38400 8N1, ESC = 0x1B)
+
+A velocidade passou de 9600 para 38400 baud, para os bitmaps grandes chegarem mais rápido (34,5 KB em ~9 s). Configure o RealTerm com 38400. Para voltar a 9600, troque `BAUD` no `main.c` e use `--baud 9600` no `enviar.py`.
+
+O slot n vai de `0` a `9` e de `A` a `F` (slots 10 a 15).
 
 | Comando | Função |
 |---|---|
 | `texto` + CR | guarda o texto (igual à V1), até 480 caracteres |
 | ESC `T` | imprime o texto |
 | ESC `F` n | seleciona a fonte n (`0`..`3`) |
-| ESC `B` n | recebe bitmap no slot n (`0`..`7`): responde `PRONTO`, recebe 9600 bytes, responde `OK` |
+| ESC `B` n | recebe bitmap 320x240 no slot n: responde `PRONTO`, recebe 9600 bytes, responde `OK` |
+| ESC `G` n LL LH AL AH | recebe bitmap de qualquer tamanho no slot n. Largura = LL + 256·LH e altura = AL + 256·AH (bytes binários). Responde `PRONTO`, recebe largura/8 × altura bytes, responde `OK` (ou `ERRO tamanho`) |
 | ESC `P` n | imprime o bitmap do slot n |
 | ESC `V` n | mostra o bitmap do slot n no display |
 | ESC `D` n | densidade n (`0`..`9`): pulso DST de 350 a 800 µs |
-| ESC `S` | responde `FONTE=f SLOT=s SLOTS=00000000 DENSIDADE=d DST=...us` (1 = slot ocupado) |
+| ESC `C` | imprime a régua de calibração do DST |
+| ESC `S` | responde `FONTE=f SLOT=s SLOTS=0000000000000000 DENSIDADE=d DST=...us` (1 = slot ocupado) |
 
 As impressões respondem `OK`, `CANCELADO`, `ERRO sem papel` ou `ERRO temperatura`.
 
@@ -121,8 +160,9 @@ As impressões respondem `OK`, `CANCELADO`, `ERRO sem papel` ou `ERRO temperatur
 `sh teste/rodar.sh` compila o `main.c` real no PC com o hardware simulado e confere os resultados:
 
 - texto nas 4 fontes;
-- recepção de bitmap com XON/XOFF;
-- bitmap impresso igual ao enviado;
-- limite de pontos por acionamento.
+- recepção de bitmap com XON/XOFF (320x240 pelo ESC `B` e 384x720 pelo ESC `G`);
+- bitmap impresso igual ao enviado, prévia em várias telas e rejeição de tamanho inválido;
+- régua de calibração com a largura de pulso certa em cada faixa;
+- limite de pontos por acionamento e 2 pulsos DST por envio.
 
 As imagens do papel e do display ficam em `teste/saida/`.

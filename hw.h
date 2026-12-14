@@ -65,25 +65,42 @@
 #define CABECA_PONTOS  384
 #define CABECA_BYTES   (CABECA_PONTOS / 8)
 
-/* Bitmap: 320 x 240 pixels, 1 bit por pixel (8 pixels por byte),
+/* Bitmap: largura x altura pixels, 1 bit por pixel (8 pixels por byte),
  * linha a linha, MSB = pixel da esquerda, 1 = ponto preto (imprime).
- * 320 / 8 = 40 bytes por linha, 40 * 240 = 9600 bytes. */
+ * A largura e multiplo de 8, de 8 a 384 (largura da cabeca); a altura e
+ * o comprimento no papel (8 linhas por mm) e so e limitada pelo tamanho do
+ * slot. Imagens mais estreitas que a cabeca sao centralizadas.
+ * Formato classico (V2 original, comando ESC 'B'): 320 x 240 = 9600 bytes.
+ * Formato grande, impresso "em pe": 384 x ate 2725 linhas (ex. 384 x 720 =
+ * 34560 bytes, 48 x 90 mm). */
 #define BMP_LARGURA    320
 #define BMP_ALTURA     240
 #define BMP_BYTES_LINHA (BMP_LARGURA / 8)
 #define BMP_TAMANHO    ((uint16_t)BMP_BYTES_LINHA * BMP_ALTURA)
-/* margem para centralizar 320 pontos em 384: (48 - 40) / 2 = 4 bytes */
-#define BMP_MARGEM     ((CABECA_BYTES - BMP_BYTES_LINHA) / 2)
+#define BMP_LARGURA_MAX CABECA_PONTOS
 
-/* Slots na memoria: cada slot ocupa 3 setores de 4 KB (12 KB) */
+/* Slots na memoria W25Q16 (2 MB): 16 slots de 128 KB (2 blocos de 64 KB).
+ * Pagina 0 do slot (256 bytes) = cabecalho; os dados comecam na pagina 1.
+ * Cabecalho:
+ *   [0] 'T'  [1] 'B'           identificacao
+ *   [2..3] largura (LSB primeiro)
+ *   [4..5] altura  (LSB primeiro)
+ *   [6] bits por pixel (1)
+ *   [7] 0xA5 = recebido completo (gravado por ultimo; 0xFF = incompleto)
+ * Os bitmaps gravados com a versao anterior (slots de 12 KB) precisam ser
+ * enviados de novo. */
 #define FLASH_SETOR       4096UL
-#define SLOT_SETORES      3
-#define SLOT_TAMANHO      (FLASH_SETOR * SLOT_SETORES)
-#define NUM_SLOTS         8
+#define FLASH_BLOCO       65536UL
+#define SLOT_BLOCOS       2
+#define SLOT_TAMANHO      (FLASH_BLOCO * SLOT_BLOCOS)
+#define NUM_SLOTS         16
 #define SLOT_ENDERECO(s)  ((uint32_t)(s) * SLOT_TAMANHO)
-/* marcador gravado logo apos os dados quando o bitmap foi recebido completo */
-#define SLOT_MARCADOR_END(s) (SLOT_ENDERECO(s) + BMP_TAMANHO)
-#define SLOT_MARCADOR_0   0xB1
-#define SLOT_MARCADOR_1   0x7A
+#define SLOT_CABECALHO    256UL
+#define SLOT_DADOS(s)     (SLOT_ENDERECO(s) + SLOT_CABECALHO)
+#define BMP_MAX_BYTES     (SLOT_TAMANHO - SLOT_CABECALHO)
+#define CAB_ID0           'T'
+#define CAB_ID1           'B'
+#define CAB_COMPLETO      0xA5
+#define CAB_TAMANHO       8
 
 #endif

@@ -26,6 +26,7 @@ uint32_t flash_ler_id(void);           /* JEDEC ID, W25Q16 = 0xEF4015 */
 void flash_ler(uint32_t endereco, uint8_t *destino, uint16_t n);
 uint8_t flash_ler_byte(uint32_t endereco);
 void flash_apagar_setor(uint32_t endereco);   /* 4 KB */
+void flash_apagar_bloco(uint32_t endereco);   /* 64 KB (alinhado em 64 KB) */
 /* grava ate 256 bytes; nao pode atravessar o limite de uma pagina */
 void flash_gravar_pagina(uint32_t endereco, const uint8_t *dados, uint16_t n);
 

@@ -11,25 +11,38 @@
  * Funcoes:
  *  - impressao de texto recebido pela serial (terminado com CR, igual a V1);
  *  - selecao de fonte (fontes em font.h, escolha salva na EEPROM);
- *  - recepcao de bitmap 320x240 (1 bit por pixel, 9600 bytes) pela serial,
- *    gravado em slots na memoria externa com controle de fluxo XON/XOFF;
+ *  - recepcao de bitmap pela serial (1 bit por pixel), gravado em 16 slots
+ *    de 128 KB na memoria externa com controle de fluxo XON/XOFF. Largura
+ *    ate 384 pontos (a cabeca inteira) e comprimento ate 2725 linhas, ex.
+ *    320x240 (classico) ou 384x720 (imagem "em pe", 48 x 90 mm);
  *  - impressao de bitmap lido da memoria externa;
+ *  - regua de calibracao do pulso DST (16 faixas de 152 a 872 us) para medir
+ *    a resposta do papel (base para a futura escala de cinza);
  *  - pre-visualizacao do texto ou do bitmap no display OLED;
  *  - menu no display controlado pelo botao:
  *        clique curto = proxima opcao, clique longo (>0,7 s) = selecionar.
  *
- * Protocolo serial (9600 8N1):
+ * Protocolo serial (38400 8N1, ver BAUD):
  *  texto<CR>         guarda o texto para impressao (ate 480 caracteres;
  *                    '\n' dentro do texto quebra a linha)
  *  ESC 'T'           imprime o texto guardado
  *  ESC 'F' n         seleciona a fonte n ('0'..'3')
- *  ESC 'B' n         recebe bitmap no slot n ('0'..'7'): o dispositivo apaga
+ *  Slot n: '0'..'9' e 'A'..'F' (slots 10 a 15).
+ *  ESC 'B' n         recebe bitmap 320x240 no slot n: o dispositivo apaga
  *                    o slot, responde "PRONTO" e espera 9600 bytes.
  *                    Responde "OK" ao terminar ou "ERRO ..." em caso de falha.
+ *  ESC 'G' n LL LH AL AH
+ *                    recebe bitmap de qualquer tamanho no slot n. LL LH =
+ *                    largura, AL AH = altura (2 bytes cada, LSB primeiro).
+ *                    Largura multipla de 8, de 8 a 384; (largura/8)*altura
+ *                    ate 130816 bytes. Depois igual ao ESC 'B': "PRONTO",
+ *                    (largura/8)*altura bytes, "OK".
  *  ESC 'P' n         imprime o bitmap do slot n
  *  ESC 'V' n         mostra o bitmap do slot n no display
  *  ESC 'D' n         densidade de impressao n ('0'..'9'), largura do pulso DST
- *  ESC 'S'           responde "FONTE=f SLOT=s SLOTS=10000000 DENSIDADE=d DST=..us"
+ *  ESC 'C'           imprime a regua de calibracao do DST
+ *  ESC 'S'           responde "FONTE=f SLOT=s SLOTS=1000000000000000
+ *                    DENSIDADE=d DST=..us"
  *  ESC = 0x1B. Veja tools/enviar.py.
  */
 
@@ -73,6 +86,23 @@
 #define NUM_DENSIDADES         10
 #define DENSIDADE_PADRAO       5
 #define TIMER0_TOPO            115  /* periodo do passo = 116 x 8 us = 928 us */
+
+/* Regua de calibracao: CAL_NIVEIS faixas, pulso de CAL_MIN_US ate
+ * CAL_MIN_US + (CAL_NIVEIS - 1) * CAL_PASSO_US (152..872 us). O pulso tem
+ * que caber no periodo do Timer0 (928 us). */
+#define CAL_NIVEIS             16
+#define CAL_MIN_US             152  /* multiplos de 8 us (1 tick do Timer0) */
+#define CAL_PASSO_US           48
+#define CAL_TITULO_LINHAS      24   /* 16 do texto + 8 em branco */
+#define CAL_BLOCO              48   /* linhas por faixa: rotulo, barra, espaco */
+#define CAL_ROTULO             16   /* linhas 0..15: rotulo "150 us" */
+#define CAL_BARRA_INI          18   /* linhas 18..41: barra com o pulso testado */
+#define CAL_BARRA_FIM          42
+
+/* serial: 38400 baud (8 MHz / 16 / 38400 - 1 = 12, erro 0,2%).
+ * Para voltar a 9600 troque aqui (e no RealTerm / enviar.py --baud). */
+#define BAUD                   38400UL
+#define UBRR_VALOR             ((F_CPU + 8 * BAUD) / (16 * BAUD) - 1)
 
 #define TEXTO_MAX              480
 #define RX_TAM                 512  /* potencia de 2 */
@@ -127,7 +157,7 @@ static uint8_t oled_ok = 0;
 #define EE_DENSIDADE ((uint8_t *)2)
 
 /* ---- impressao ---- */
-enum { JOB_NADA, JOB_TEXTO, JOB_BITMAP };
+enum { JOB_NADA, JOB_TEXTO, JOB_BITMAP, JOB_CALIB };
 enum { FASE_INICIO, FASE_DADOS, FASE_FIM };
 enum { IMP_OK, IMP_SEM_PAPEL, IMP_TEMPERATURA, IMP_CANCELADO };
 
@@ -140,13 +170,18 @@ static uint8_t avanco;
 static uint8_t cont = 0;         /* passo do motor */
 static uint8_t n_lat = 0;
 static uint8_t densidade = DENSIDADE_PADRAO;
+static uint8_t ocr_densidade;    /* OCR0B da densidade escolhida */
+static uint8_t linha_ocr;        /* OCR0B da linha gerada por job_linha() */
 static uint8_t resto_linha = 0;  /* ainda ha pontos da linha atual a imprimir */
 static uint8_t segurar_motor = 0;
 
 /* estado do "trabalho" que gera as linhas (texto ou bitmap) */
 static uint8_t job_tipo;
-static uint16_t job_linha_atual;  /* bitmap: linha 0..239 / texto: linha do glifo */
-static uint32_t job_endereco;     /* bitmap: endereco do slot */
+static uint16_t job_linha_atual;  /* bitmap: linha da imagem / texto: linha do glifo */
+static uint32_t job_endereco;     /* bitmap: endereco dos dados no slot */
+static uint16_t job_altura;       /* bitmap: numero de linhas */
+static uint8_t job_bpl;           /* bitmap: bytes por linha */
+static uint8_t job_margem;        /* bitmap: bytes em branco a esquerda */
 static uint16_t txt_ini, txt_prox;
 static uint8_t txt_n, txt_colunas;
 
@@ -354,6 +389,8 @@ static void texto_layout(void)
     txt_n = n;
 }
 
+static uint8_t slot_info(uint8_t s, uint16_t *largura, uint16_t *altura);
+
 static void job_reiniciar(void)
 {
     job_linha_atual = 0;
@@ -366,24 +403,93 @@ static void job_reiniciar(void)
 
 static void job_iniciar(uint8_t tipo, uint8_t slot)
 {
+    uint16_t largura = 0, altura = 0;
     job_tipo = tipo;
-    job_endereco = SLOT_ENDERECO(slot);
+    if (tipo == JOB_BITMAP) {
+        slot_info(slot, &largura, &altura);   /* slot vazio: 0 x 0 */
+        job_bpl = largura / 8;
+        job_altura = altura;
+        job_margem = (CABECA_BYTES - job_bpl) / 2;
+        job_endereco = SLOT_DADOS(slot);
+    }
     job_reiniciar();
+}
+
+/* escreve na linha "buf" a linha "lin" (0..15) do texto s com a fonte
+ * 8x16, a partir do byte "col" (1 caractere = 1 byte = 8 pontos) */
+static void texto_8x16(uint8_t *buf, uint8_t col, const char *s, uint8_t lin)
+{
+    char ch;
+    while ((ch = *s++) && col < CABECA_BYTES) {
+        if (ch < 32 || ch > 126)
+            ch = ' ';
+        buf[col++] = inverter_bits(pgm_read_byte(&font_terminus_8x16[(uint16_t)(ch - 32) * 16 + lin]));
+    }
+}
+
+/* regua de calibracao: titulo e, para cada nivel, um rotulo (impresso com a
+ * densidade escolhida), uma barra solida (pontos 64..223) e uma barra
+ * xadrez 50% (pontos 240..383) com o pulso do nivel */
+static uint8_t calib_linha(uint8_t *buf)
+{
+    char s[24];
+    uint16_t k;
+    uint8_t nivel, r, i;
+    uint16_t us;
+
+    memset(buf, 0, CABECA_BYTES);
+    linha_ocr = ocr_densidade;
+
+    if (job_linha_atual < CAL_TITULO_LINHAS) {
+        if (job_linha_atual < 16) {
+            copiar_P(s, PSTR("Calibracao DST  ADC="));
+            numero_texto(ADCH, s + strlen(s));
+            texto_8x16(buf, 1, s, job_linha_atual);
+        }
+        job_linha_atual++;
+        return 1;
+    }
+
+    k = job_linha_atual - CAL_TITULO_LINHAS;
+    nivel = k / CAL_BLOCO;
+    r = k % CAL_BLOCO;
+    if (nivel >= CAL_NIVEIS)
+        return 0;
+    us = CAL_MIN_US + nivel * CAL_PASSO_US;
+
+    if (r < CAL_ROTULO) {
+        numero_texto(us, s);
+        juntar_P(s, PSTR(" us"));
+        texto_8x16(buf, 1, s, r);
+    } else if (r >= CAL_BARRA_INI && r < CAL_BARRA_FIM) {
+        for (i = 8; i < 28; i++)
+            buf[i] = 0xFF;
+        for (i = 30; i < CABECA_BYTES; i++)
+            buf[i] = (r & 1) ? 0xAA : 0x55;
+        linha_ocr = TIMER0_TOPO - us / 8;
+    }
+    job_linha_atual++;
+    return 1;
 }
 
 /* gera a proxima linha de pontos em buf (48 bytes, MSB = esquerda).
  * Retorna 0 quando acabou. */
 static uint8_t job_linha(uint8_t *buf)
 {
+    linha_ocr = ocr_densidade;
+
     if (job_tipo == JOB_BITMAP) {
-        if (job_linha_atual >= BMP_ALTURA)
+        if (job_linha_atual >= job_altura)
             return 0;
         memset(buf, 0, CABECA_BYTES);
-        flash_ler(job_endereco + (uint32_t)job_linha_atual * BMP_BYTES_LINHA,
-                  buf + BMP_MARGEM, BMP_BYTES_LINHA);
+        flash_ler(job_endereco + (uint32_t)job_linha_atual * job_bpl,
+                  buf + job_margem, job_bpl);
         job_linha_atual++;
         return 1;
     }
+
+    if (job_tipo == JOB_CALIB)
+        return calib_linha(buf);
 
     if (job_tipo == JOB_TEXTO) {
         uint8_t bpl = fonte.largura / 8;               /* bytes por linha do glifo */
@@ -437,6 +543,7 @@ static void parar_impressao(uint8_t res)
     TCCR0B = 0;                      /* para o timer */
     TCCR0A = 0;                      /* desconecta OC0B */
     PORTD &= ~(1 << DST_PIN);        /* DST sempre baixo fora da impressao */
+    OCR0B = ocr_densidade;           /* desfaz o pulso da calibracao */
     PORTC &= 0xF0;                   /* desliga as fases do motor */
     PWR_OFF();
     BUCK_OFF();
@@ -504,6 +611,10 @@ static void proxima_linha(void)
 
     if (fase == FASE_DADOS) {
         if (resto_linha || job_linha(linha_buf)) {
+            /* largura do pulso desta linha (muda so na regua de calibracao).
+             * O OCR0B e atualizado pelo timer no inicio do proximo periodo,
+             * antes do primeiro pulso desta linha. */
+            OCR0B = linha_ocr;
             /* linhas com muitos pontos sao impressas em partes; o motor so
              * avanca depois da ultima parte */
             resto_linha = dividir_linha(linha_buf, parte_buf);
@@ -603,11 +714,30 @@ static uint8_t iniciar_impressao(uint8_t tipo)
 /* Slots / fontes                                                           */
 /* ------------------------------------------------------------------------ */
 
+/* le o cabecalho do slot. Retorna 1 se ha um bitmap completo. */
+static uint8_t slot_info(uint8_t s, uint16_t *largura, uint16_t *altura)
+{
+    uint8_t c[CAB_TAMANHO];
+    uint16_t l, a;
+    if (s >= NUM_SLOTS)
+        return 0;
+    flash_ler(SLOT_ENDERECO(s), c, CAB_TAMANHO);
+    l = c[2] | (uint16_t)c[3] << 8;
+    a = c[4] | (uint16_t)c[5] << 8;
+    if (c[0] != CAB_ID0 || c[1] != CAB_ID1 || c[6] != 1 || c[7] != CAB_COMPLETO
+        || !l || l > BMP_LARGURA_MAX || (l & 7) || !a
+        || (uint32_t)(l / 8) * a > BMP_MAX_BYTES)
+        return 0;
+    if (largura)
+        *largura = l;
+    if (altura)
+        *altura = a;
+    return 1;
+}
+
 static uint8_t slot_ocupado(uint8_t s)
 {
-    uint8_t m[2];
-    flash_ler(SLOT_MARCADOR_END(s), m, 2);
-    return m[0] == SLOT_MARCADOR_0 && m[1] == SLOT_MARCADOR_1;
+    return slot_info(s, 0, 0);
 }
 
 static void carregar_fonte(uint8_t n)
@@ -630,7 +760,8 @@ static void selecionar_densidade(uint8_t d)
     if (d >= NUM_DENSIDADES)
         d = DENSIDADE_PADRAO;
     densidade = d;
-    OCR0B = TIMER0_TOPO - (DST_BASE_US + d * DST_PASSO_US) / 8;
+    ocr_densidade = TIMER0_TOPO - (DST_BASE_US + d * DST_PASSO_US) / 8;
+    OCR0B = ocr_densidade;
 }
 
 static void salvar_densidade(uint8_t d)
@@ -785,34 +916,53 @@ static uint8_t ler_botao(void)
 static void texto_slot(char *s, const char *prefixo_P, uint8_t slot)
 {
     copiar_P(s, prefixo_P);
-    s += strlen(s);
-    *s++ = '0' + slot;
-    *s = 0;
+    numero_texto(slot, s + strlen(s));
 }
 
-/* recebe BMP_TAMANHO bytes pela serial e grava no slot */
-static uint8_t receber_bitmap(uint8_t slot, uint16_t espera_inicial)
+/* recebe um bitmap largura x altura (1 bit por pixel) pela serial e grava
+ * no slot: cabecalho na pagina 0, dados a partir da pagina 1 */
+static uint8_t receber_bitmap(uint8_t slot, uint16_t espera_inicial,
+                              uint16_t largura, uint16_t altura)
 {
     char s[17];
-    uint32_t base;
-    uint16_t cont_bytes = 0, t0;
-    uint8_t m[2] = { SLOT_MARCADOR_0, SLOT_MARCADOR_1 };
-    uint8_t i, ok = 0;
+    uint32_t base, total, cont_bytes = 0;
+    uint16_t t0;
+    uint8_t cab[CAB_TAMANHO - 1];
+    uint8_t i, n, pct = 255, novo, ok = 0;
 
     if (slot >= NUM_SLOTS) {
         uart_P(PSTR("ERRO slot\r\n"));
         return 0;
     }
+    total = (uint32_t)(largura / 8) * altura;
+    if (!largura || largura > BMP_LARGURA_MAX || (largura & 7) || !altura
+        || total > BMP_MAX_BYTES) {
+        mensagem(PSTR("Tamanho invalido"), 0);
+        uart_P(PSTR("ERRO tamanho\r\n"));
+        return 0;
+    }
     base = SLOT_ENDERECO(slot);
 
-    /* segura o envio enquanto apaga (pode levar algumas centenas de ms) */
+    /* segura o envio enquanto apaga (cada bloco leva ~150 ms, ate 2 s) */
     uart_tx(XOFF);
     xoff_enviado = 1;
     texto_slot(s, PSTR("Slot "), slot);
     mensagem(PSTR("Apagando..."), s);
     LED_ON();
-    for (i = 0; i < SLOT_SETORES; i++)
-        flash_apagar_setor(base + i * FLASH_SETOR);
+    n = (uint8_t)((SLOT_CABECALHO + total + FLASH_BLOCO - 1) / FLASH_BLOCO);
+    for (i = 0; i < n; i++)
+        flash_apagar_bloco(base + i * FLASH_BLOCO);
+
+    /* cabecalho sem o byte "completo", que so e gravado no fim */
+    cab[0] = CAB_ID0;
+    cab[1] = CAB_ID1;
+    cab[2] = largura & 0xFF;
+    cab[3] = largura >> 8;
+    cab[4] = altura & 0xFF;
+    cab[5] = altura >> 8;
+    cab[6] = 1;
+    flash_gravar_pagina(base, cab, sizeof(cab));
+    base += SLOT_CABECALHO;
 
     mensagem(PSTR("Aguardando bmp"), s);
     uart_P(PSTR("PRONTO\r\n"));
@@ -826,16 +976,19 @@ static uint8_t receber_bitmap(uint8_t slot, uint16_t espera_inicial)
             pagina_buf[cont_bytes & 0xFF] = rx_ler();
             cont_bytes++;
             t0 = agora();
-            if ((cont_bytes & 0xFF) == 0 || cont_bytes == BMP_TAMANHO) {
-                uint16_t ini = (cont_bytes - 1) & ~0xFF;
+            if ((cont_bytes & 0xFF) == 0 || cont_bytes == total) {
+                uint32_t ini = (cont_bytes - 1) & ~0xFFUL;
                 flash_gravar_pagina(base + ini, pagina_buf, cont_bytes - ini);
-                if (oled_ok) {
+                /* o display so e atualizado quando a porcentagem muda */
+                novo = (uint8_t)(cont_bytes * 100 / total);
+                if (oled_ok && novo != pct) {
+                    pct = novo;
                     copiar_P(s, PSTR("Recebendo "));
-                    numero_texto((uint16_t)((uint32_t)cont_bytes * 100 / BMP_TAMANHO), s + strlen(s));
+                    numero_texto(pct, s + strlen(s));
                     juntar_P(s, PSTR("%"));
                     oled_texto(1, s, 0);
                 }
-                if (cont_bytes == BMP_TAMANHO) {
+                if (cont_bytes == total) {
                     ok = 1;
                     break;
                 }
@@ -845,7 +998,12 @@ static uint8_t receber_bitmap(uint8_t slot, uint16_t espera_inicial)
             if ((uint16_t)(agora() - t0) > limite) {
                 mensagem(PSTR("Tempo esgotado"), 0);
                 uart_P(PSTR("ERRO tempo esgotado, recebidos "));
-                uart_num(cont_bytes);
+                if (cont_bytes > 65535UL) {      /* uart_num e de 16 bits */
+                    uart_num((uint16_t)(cont_bytes / 1000));
+                    uart_P(PSTR(" mil"));
+                } else {
+                    uart_num((uint16_t)cont_bytes);
+                }
                 uart_P(PSTR("\r\n"));
                 break;
             }
@@ -865,7 +1023,8 @@ static uint8_t receber_bitmap(uint8_t slot, uint16_t espera_inicial)
     if (!ok)
         return 0;
 
-    flash_gravar_pagina(SLOT_MARCADOR_END(slot), m, 2);
+    i = CAB_COMPLETO;
+    flash_gravar_pagina(SLOT_ENDERECO(slot) + CAB_TAMANHO - 1, &i, 1);
     texto_slot(s, PSTR("no slot "), slot);
     mensagem(PSTR("Bitmap gravado"), s);
     uart_P(PSTR("OK\r\n"));
@@ -908,6 +1067,14 @@ static void acao_imprimir_bitmap(uint8_t slot)
         mensagem_resultado();
 }
 
+static void acao_calibrar(void)
+{
+    if (iniciar_impressao(JOB_CALIB))
+        mensagem(PSTR("Calibrando DST"), 0);
+    else
+        mensagem_resultado();
+}
+
 static void acao_avancar(void)
 {
     if (iniciar_impressao(JOB_NADA))
@@ -922,7 +1089,7 @@ static void acao_avancar(void)
 
 enum {
     M_IMP_TEXTO, M_FONTE, M_VER_TEXTO, M_IMP_BMP, M_SLOT, M_VER_BMP,
-    M_RECEBER, M_DENSIDADE, M_AVANCAR, M_TOTAL
+    M_RECEBER, M_DENSIDADE, M_CALIBRAR, M_AVANCAR, M_TOTAL
 };
 
 enum { TELA_MENU, TELA_PREVIA };
@@ -941,16 +1108,26 @@ static void menu_rotulo(uint8_t item, char *s)
         break;
     case M_VER_TEXTO: copiar_P(s, PSTR("Ver texto")); break;
     case M_IMP_BMP:   copiar_P(s, PSTR("Imprimir bitmap")); break;
-    case M_SLOT:
+    case M_SLOT: {
+        uint16_t l, a;
         texto_slot(s, PSTR("Slot "), slot_sel);
-        juntar_P(s, slot_ocupado(slot_sel) ? PSTR(": ocupado") : PSTR(": vazio"));
+        if (slot_info(slot_sel, &l, &a)) {     /* "Slot 12 384x720" */
+            juntar_P(s, PSTR(" "));
+            numero_texto(l, s + strlen(s));
+            juntar_P(s, PSTR("x"));
+            numero_texto(a, s + strlen(s));
+        } else {
+            juntar_P(s, PSTR(": vazio"));
+        }
         break;
+    }
     case M_VER_BMP:   copiar_P(s, PSTR("Ver bitmap")); break;
     case M_RECEBER:   copiar_P(s, PSTR("Receber bitmap")); break;
     case M_DENSIDADE:
         copiar_P(s, PSTR("Densidade: "));
         numero_texto(densidade, s + strlen(s));
         break;
+    case M_CALIBRAR:  copiar_P(s, PSTR("Calibrar DST")); break;
     default:          copiar_P(s, PSTR("Avancar papel")); break;
     }
 }
@@ -976,7 +1153,10 @@ static void previa_mostrar(void)
         previa_mais = previsualizar(3, 2, previa_pagina);   /* largura inteira, 2 de 9 */
     } else {
         job_iniciar(JOB_BITMAP, slot_sel);
-        previa_mais = previsualizar(4, 8, 0);   /* 320x240 -> 80x60, 8 de 16 */
+        if (job_altura <= 256)      /* 320x240 -> 80x60 (1/4), 8 de 16 */
+            previa_mais = previsualizar(4, 8, previa_pagina);
+        else                        /* imagem longa: 1/3, telas de 192 linhas */
+            previa_mais = previsualizar(3, 4, previa_pagina);
     }
 }
 
@@ -1014,7 +1194,10 @@ static void menu_selecionar(void)
         menu_desenhar();
         break;
     case M_VER_BMP:   previa_abrir(JOB_BITMAP); break;
-    case M_RECEBER:   receber_bitmap(slot_sel, TEMPO_INICIO_MENU); break;
+    case M_RECEBER:   /* pelo menu: formato classico 320x240 (9600 bytes) */
+        receber_bitmap(slot_sel, TEMPO_INICIO_MENU, BMP_LARGURA, BMP_ALTURA);
+        break;
+    case M_CALIBRAR:  acao_calibrar(); break;
     case M_DENSIDADE:
         salvar_densidade(densidade + 1 < NUM_DENSIDADES ? densidade + 1 : 0);
         menu_desenhar();
@@ -1043,7 +1226,7 @@ static void tratar_botao(uint8_t ev)
     }
 
     if (tela == TELA_PREVIA) {
-        if (ev == BT_CURTO && previa_tipo == JOB_TEXTO) {
+        if (ev == BT_CURTO) {       /* proxima tela (texto ou bitmap longo) */
             previa_pagina = previa_mais ? previa_pagina + 1 : 0;
             previa_mostrar();
         } else {
@@ -1070,9 +1253,16 @@ static const char sem_acento[64] PROGMEM =
     "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYPs"
     "aaaaaaaceeeeiiiidnooooo/ouuuuypy";
 
+/* '0'..'9' -> 0..9, 'A'..'F' / 'a'..'f' -> 10..15 */
 static uint8_t argumento(uint8_t b)
 {
-    return (b >= '0' && b <= '9') ? b - '0' : b;
+    if (b >= '0' && b <= '9')
+        return b - '0';
+    if (b >= 'A' && b <= 'F')
+        return b - 'A' + 10;
+    if (b >= 'a' && b <= 'f')
+        return b - 'a' + 10;
+    return 0xFF;
 }
 
 static void responder_status(void)
@@ -1095,8 +1285,10 @@ static void responder_status(void)
 
 static void processar_serial(void)
 {
-    static uint8_t estado = 0;      /* 0 texto, 1 depois do ESC, 2 argumento */
+    static uint8_t estado = 0;      /* 0 texto, 1 depois do ESC, 2 argumento,
+                                       3 tamanho do ESC 'G' */
     static uint8_t comando;
+    static uint8_t g_slot, g_n, g_tam[4];
     static uint8_t novo_texto = 1;
     static uint8_t utf8_c3 = 0, utf8_pular = 0;
     uint8_t b;
@@ -1108,9 +1300,12 @@ static void processar_serial(void)
         if (estado == 1) {          /* byte depois do ESC */
             estado = 0;
             switch (b) {
-            case 'B': case 'P': case 'F': case 'V': case 'D':
+            case 'B': case 'G': case 'P': case 'F': case 'V': case 'D':
                 comando = b;
                 estado = 2;
+                break;
+            case 'C':
+                acao_calibrar();
                 break;
             case 'T':
                 acao_imprimir_texto();
@@ -1125,14 +1320,32 @@ static void processar_serial(void)
             continue;
         }
 
+        if (estado == 3) {          /* 4 bytes de tamanho do ESC 'G' */
+            g_tam[g_n++] = b;
+            if (g_n == 4) {
+                estado = 0;
+                if (g_slot < NUM_SLOTS)
+                    selecionar_slot(g_slot);
+                receber_bitmap(g_slot, TEMPO_INICIO_SERIAL,
+                               g_tam[0] | (uint16_t)g_tam[1] << 8,
+                               g_tam[2] | (uint16_t)g_tam[3] << 8);
+            }
+            continue;
+        }
+
         if (estado == 2) {          /* argumento do comando */
             estado = 0;
             b = argumento(b);
             switch (comando) {
+            case 'G':
+                g_slot = b;
+                g_n = 0;
+                estado = 3;
+                break;
             case 'B':
                 if (b < NUM_SLOTS)
                     selecionar_slot(b);
-                receber_bitmap(b, TEMPO_INICIO_SERIAL);
+                receber_bitmap(b, TEMPO_INICIO_SERIAL, BMP_LARGURA, BMP_ALTURA);
                 break;
             case 'P':
                 acao_imprimir_bitmap(b);
@@ -1246,8 +1459,8 @@ int main(void)
 
     spi_init();
 
-    /* UART 9600 */
-    UBRR0 = 51;
+    /* UART (BAUD) */
+    UBRR0 = UBRR_VALOR;
     UCSR0A = 0;
     UCSR0B = (1 << RXCIE0) | (1 << RXEN0) | (1 << TXEN0);
     UCSR0C = (1 << UCSZ01) | (1 << UCSZ00);

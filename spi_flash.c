@@ -12,6 +12,7 @@
 #define CMD_READ_STATUS1   0x05
 #define CMD_READ_DATA      0x03
 #define CMD_PAGE_PROGRAM   0x02
+#define CMD_BLOCK_ERASE    0xD8   /* 64 KB */
 #define CMD_SECTOR_ERASE   0x20
 #define CMD_JEDEC_ID       0x9F
 #define CMD_RELEASE_PD     0xAB
@@ -98,6 +99,16 @@ void flash_apagar_setor(uint32_t endereco)
     habilitar_escrita();
     FLASH_SELECT();
     comando_endereco(CMD_SECTOR_ERASE, endereco);
+    FLASH_DESELECT();
+    aguardar();
+}
+
+void flash_apagar_bloco(uint32_t endereco)
+{
+    SPCR &= ~(1 << DORD);
+    habilitar_escrita();
+    FLASH_SELECT();
+    comando_endereco(CMD_BLOCK_ERASE, endereco);
     FLASH_DESELECT();
     aguardar();
 }

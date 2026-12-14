@@ -40,6 +40,10 @@ static void sim_cs(int baixo)
             memset(memoria + (fl_end & ~0xFFFu), 0xFF, 4096);
             fl_wel = 0;
         }
+        if (fl_cmd == 0xD8 && fl_n >= 4 && fl_wel) {
+            memset(memoria + (fl_end & ~0xFFFFu), 0xFF, 65536);
+            fl_wel = 0;
+        }
         if (fl_cmd == 0x02)
             fl_wel = 0;
     }
@@ -57,6 +61,8 @@ static int n_impresso = 0;
 static long passos_motor = 0;
 static int max_pontos_envio = 0;
 static int pulsos[MAX_LINHAS];          /* pulsos DST recebidos por envio */
+static uint8_t pulso_ocr[MAX_LINHAS];   /* OCR0B nos pulsos do envio */
+static int ocr_diferente = 0;           /* envio com pulsos de larguras diferentes */
 static int envio_com_dst = 0;           /* envios feitos com DST ativo */
 static uint8_t linha_cab[48];
 static int n_cab = 0;
@@ -69,7 +75,7 @@ static uint8_t flash_byte(uint8_t b)
         fl_cmd = b;
         if (b == 0x06)
             fl_wel = 1;
-    } else if (fl_n <= 3 && (fl_cmd == 0x03 || fl_cmd == 0x02 || fl_cmd == 0x20)) {
+    } else if (fl_n <= 3 && (fl_cmd == 0x03 || fl_cmd == 0x02 || fl_cmd == 0x20 || fl_cmd == 0xD8)) {
         fl_end = (fl_end << 8 | b) & 0xFFFFFF;
     } else if (fl_cmd == 0x03) {
         r = memoria[fl_end];
@@ -150,7 +156,7 @@ static int em_rx = 0;
 static int host_pausado = 0;
 static const uint8_t *host_dados;
 static long host_n = 0, host_pos = 0;
-static char resposta[4096];
+static char resposta[16384];
 static int n_resposta = 0;
 static long n_xoff = 0;
 
@@ -305,8 +311,12 @@ static int imprimir_ate_fim(void)
         if ((PORTC & 0x0F) != antes && (PORTC & 0x0F))
             passos_motor++;
         /* periodo com DST conectado: a ultima linha enviada recebe um pulso */
-        if (imprimindo && (TCCR0A & ((1 << COM0B0) | (1 << COM0B1))) && n_impresso)
+        if (imprimindo && (TCCR0A & ((1 << COM0B0) | (1 << COM0B1))) && n_impresso) {
+            if (pulsos[n_impresso - 1] && pulso_ocr[n_impresso - 1] != OCR0B)
+                ocr_diferente++;
+            pulso_ocr[n_impresso - 1] = OCR0B;
             pulsos[n_impresso - 1]++;
+        }
         passos++;
     }
     montar_papel();
@@ -317,7 +327,7 @@ static int imprimir_ate_fim(void)
     return (int)passos;
 }
 
-static void reiniciar_impresso(void) { n_impresso = 0; n_cab = 0; passos_motor = 0; max_pontos_envio = 0; envio_com_dst = 0; }
+static void reiniciar_impresso(void) { n_impresso = 0; n_cab = 0; passos_motor = 0; max_pontos_envio = 0; envio_com_dst = 0; ocr_diferente = 0; }
 
 /* cada envio durante a impressao deve receber exatamente 2 pulsos, e nenhum
  * envio pode acontecer com o DST ativo. O primeiro envio (limpa o latch) e o
@@ -328,9 +338,9 @@ static int conferir_pulsos(const char *nome)
     for (int i = 1; i < n_impresso - 1; i++)
         if (pulsos[i] != 2)
             erros++;
-    if (erros || envio_com_dst) {
-        printf("FALHA (%s): %d envios sem 2 pulsos, %d envios com DST ativo\n",
-               nome, erros, envio_com_dst);
+    if (erros || envio_com_dst || ocr_diferente) {
+        printf("FALHA (%s): %d envios sem 2 pulsos, %d envios com DST ativo, "
+               "%d envios com pulsos diferentes\n", nome, erros, envio_com_dst, ocr_diferente);
         return 1;
     }
     return 0;
@@ -414,7 +424,7 @@ int main(int argc, char **argv)
     host_enviar(pacote, sizeof(pacote));
     processar_tudo();
     printf("upload: resposta \"%s\" (XOFF enviados: %ld)\n", resposta, n_xoff);
-    if (memcmp(memoria + SLOT_ENDERECO(2), bmp, BMP_TAMANHO) != 0) {
+    if (memcmp(memoria + SLOT_DADOS(2), bmp, BMP_TAMANHO) != 0) {
         printf("FALHA: memoria diferente do bitmap enviado\n");
         falhas++;
     }
@@ -469,6 +479,128 @@ int main(int argc, char **argv)
     previa_abrir(JOB_BITMAP);
     salvar_oled("saida/oled_previa_bitmap.pbm");
     tela = TELA_MENU;
+
+    /* ---------- bitmap grande 384x720 no slot 10 (ESC G A) ---------- */
+    {
+        enum { GL = 384, GA = 720, GB = GL / 8 * GA };
+        static uint8_t big[GB];
+        static uint8_t pac[8 + GB];
+        for (int y = 0; y < GA; y++)
+            for (int x = 0; x < GL; x++) {
+                int dx = x - 192, dy = y - 360;
+                int r2 = dx * dx + dy * dy;
+                /* aneis + borda + diagonal: confere orientacao e posicao */
+                if ((r2 / 2500) % 2 || x < 4 || x >= GL - 4 || y < 4 || y >= GA - 4
+                    || (x == y / 2))
+                    big[y * (GL / 8) + x / 8] |= 0x80 >> (x & 7);
+            }
+        pac[0] = 0x1B; pac[1] = 'G'; pac[2] = 'A';
+        pac[3] = GL & 0xFF; pac[4] = GL >> 8; pac[5] = GA & 0xFF; pac[6] = GA >> 8;
+        memcpy(pac + 7, big, GB);
+        n_resposta = 0;
+        host_enviar(pac, 7 + GB);
+        processar_tudo();
+        printf("upload 384x720: resposta \"%s\"\n", resposta);
+        uint16_t l = 0, a = 0;
+        if (!slot_info(10, &l, &a) || l != GL || a != GA) {
+            printf("FALHA: cabecalho do slot 10 (%ux%u)\n", l, a);
+            falhas++;
+        }
+        if (memcmp(memoria + SLOT_DADOS(10), big, GB)) {
+            printf("FALHA: memoria diferente do bitmap grande\n");
+            falhas++;
+        }
+        if (!slot_ocupado(2)) {
+            printf("FALHA: slot 2 apagado pelo upload no slot 10\n");
+            falhas++;
+        }
+        reiniciar_impresso();
+        n_resposta = 0;
+        host_enviar("\x1bPA", 3);
+        processar_tudo();
+        int passos = imprimir_ate_fim();
+        printf("bitmap 384x720: %d linhas no papel, %d envios, %d periodos (%.1f s), max %d pontos/envio, resposta: %s",
+               n_papel, n_impresso, passos, passos * 0.000928, max_pontos_envio, resposta);
+        falhas += conferir_pulsos("bitmap grande");
+        int erros = 0;
+        for (int y = 0; y < GA; y++)
+            if (memcmp(papel[LINHAS_AVANCO_INICIO + y], big + y * 48, 48)) erros++;
+        if (n_papel != LINHAS_AVANCO_INICIO + GA + LINHAS_AVANCO_FIM) erros++;
+        printf("bitmap grande impresso %s\n", erros ? "DIFERENTE do enviado" : "igual ao enviado");
+        falhas += erros != 0;
+        salvar_impresso("saida/bitmap_384x720.pbm");
+
+        for (previa_pagina = 0, tela = TELA_MENU;; ) {
+            if (tela == TELA_MENU) previa_abrir(JOB_BITMAP); else previa_mostrar();
+            sprintf(nome, "saida/oled_previa_384x720_%u.pbm", previa_pagina);
+            salvar_oled(nome);
+            if (!previa_mais || previa_pagina > 10) break;
+            previa_pagina++;
+        }
+        printf("previa 384x720: %u telas\n", previa_pagina + 1);
+        if (previa_pagina + 1 != 4) {
+            printf("FALHA: previa deveria ter 4 telas\n");
+            falhas++;
+        }
+        tela = TELA_MENU;
+        menu_sel = M_SLOT;
+        menu_desenhar();
+        salvar_oled("saida/oled_menu_slot_grande.pbm");
+        char rot[24];
+        menu_rotulo(M_SLOT, rot);
+        printf("menu: \"%s\"\n", rot);
+
+        /* tamanho invalido */
+        static const uint8_t ruim[] = { 0x1B, 'G', '3', 100, 0, 10, 0 };
+        n_resposta = 0;
+        host_enviar(ruim, sizeof(ruim));
+        processar_tudo();
+        printf("tamanho invalido: %s", resposta);
+        if (!strstr(resposta, "ERRO tamanho")) falhas++;
+    }
+
+    /* ---------- regua de calibracao ---------- */
+    {
+        reiniciar_impresso();
+        n_resposta = 0;
+        host_enviar("\x1b" "C", 2);
+        processar_tudo();
+        imprimir_ate_fim();
+        printf("calibracao: %d linhas no papel, %d envios, resposta: %s", n_papel, n_impresso, resposta);
+        falhas += conferir_pulsos("calibracao");
+        /* largura do pulso de cada envio com pontos na barra solida */
+        int niveis = 0, erros = 0, ultimo = -1;
+        for (int i = 1; i < n_impresso - 1; i++) {
+            int us = (TIMER0_TOPO - pulso_ocr[i]) * 8;
+            int y = (int)(impresso_passo[i] / 4) - LINHAS_AVANCO_INICIO - CAL_TITULO_LINHAS;
+            int r = y % CAL_BLOCO, vazio = 1;
+            for (int k = 0; k < 48; k++) if (impresso[i][k]) vazio = 0;
+            if (vazio) continue;
+            if (y >= 0 && r >= CAL_BARRA_INI && r < CAL_BARRA_FIM) {
+                if (us != ultimo) {
+                    printf("  barra %2d: %d us\n", niveis, us);
+                    if (us != CAL_MIN_US + niveis * CAL_PASSO_US) erros++;
+                    niveis++;
+                    ultimo = us;
+                }
+            } else if (us != (TIMER0_TOPO - ocr_densidade) * 8) {
+                erros++;   /* rotulos e titulo com a densidade normal */
+            }
+        }
+        if (niveis != CAL_NIVEIS || erros) {
+            printf("FALHA: calibracao com %d niveis e %d erros\n", niveis, erros);
+            falhas++;
+        }
+        if (OCR0B != ocr_densidade) {
+            printf("FALHA: OCR0B nao voltou para a densidade\n");
+            falhas++;
+        }
+        if (n_papel != LINHAS_AVANCO_INICIO + CAL_TITULO_LINHAS + CAL_NIVEIS * CAL_BLOCO + LINHAS_AVANCO_FIM) {
+            printf("FALHA: calibracao com %d linhas\n", n_papel);
+            falhas++;
+        }
+        salvar_impresso("saida/calibracao.pbm");
+    }
 
     /* slot vazio */
     n_resposta = 0;

@@ -19,6 +19,13 @@ Atualização futura, impressão de imagem: https://youtube.com/shorts/7ARQ239Vu
 
 Versão 2
 
+### Vídeos da versão 2
+
+[![Impressora térmica V2 no YouTube](https://img.youtube.com/vi/yw04vNc1STY/hqdefault.jpg)](https://youtu.be/yw04vNc1STY)
+
+- Vídeo completo (apresentação e funcionamento): https://youtu.be/yw04vNc1STY
+- Shorts: https://youtube.com/shorts/7WIhwuJLMO8
+
 <img width="4160" height="3120" alt="Versão 2" src="https://github.com/user-attachments/assets/fd3a9a09-96c1-4e6e-9e8e-ab20bfaf2698" />
 <img width="4160" height="3120" alt="Versão 2" src="https://github.com/user-attachments/assets/09d7b933-807f-4980-a1aa-9955c01f84ba" />
 

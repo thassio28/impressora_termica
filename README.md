@@ -48,7 +48,7 @@ Novas funções: display OLED SSD1306 128x64 (I2C) com menu, seleção de fonte,
 | `tools/gerar_fonte.py` | gera novas fontes no formato do `font.h` |
 | `teste/` | simulador no PC: roda o firmware com memória, cabeça e display simulados |
 
-No MPLAB X, adicione `spi_flash.c` e `oled.c` ao projeto junto com o `main.c`. Também dá para compilar com `make` (avr-gcc). Ocupa cerca de 23,6 KB de flash e 1,4 KB de RAM.
+No MPLAB X, adicione `spi_flash.c` e `oled.c` ao projeto junto com o `main.c`. Também dá para compilar com `make` (avr-gcc). Ocupa cerca de 24,7 KB de flash e 1,4 KB de RAM.
 
 ### Uso pelo botão (com display)
 
@@ -61,10 +61,13 @@ Opções do menu:
 - **Fonte:** troca a fonte. A escolha fica salva na EEPROM.
 - **Ver texto:** pré-visualização. Clique curto vai para a próxima tela, clique longo volta ao menu.
 - **Imprimir bitmap**
-- **Slot:** troca o slot da memória (0 a 15). Mostra o tamanho do bitmap gravado, por exemplo `Slot 10 384x720`.
+- **Slot:** troca o slot da memória (0 a 15). Mostra o tamanho do bitmap gravado, por exemplo `Slot 10 384x720`. Um `c` no fim indica bitmap em escala de cinza.
 - **Ver bitmap:** imagens compridas aparecem em várias telas. Clique curto vai para a próxima tela, clique longo volta ao menu.
 - **Receber bitmap:** espera um bitmap 320x240 (9600 bytes) pela serial. Para outros tamanhos, use o `enviar.py` (comando ESC `G`).
-- **Densidade:** largura do pulso de aquecimento, de 0 (350 µs, claro) a 9 (800 µs, escuro). O padrão é 5 (600 µs) e a escolha fica salva na EEPROM.
+- **Dens. texto:** largura do pulso de aquecimento no texto, de 0 (350 µs, claro) a 9 (800 µs, escuro). O padrão é 5 (600 µs).
+- **Dens. bitmap:** pulso dos bitmaps de 1 bit, de 0 (440 µs) a 9 (872 µs). O padrão é 9, porque os pontos isolados do pontilhado precisam de pulso longo (veja "Calibração" abaixo).
+
+As duas densidades ficam salvas na EEPROM.
 - **Calibrar DST:** imprime a régua de calibração (veja abaixo).
 - **Avançar papel**
 
@@ -106,6 +109,38 @@ python3 tools/enviar.py --porta COM3 --fonte 2 --texto "Ola mundo" --imprimir-te
 
 Com `--grande` a imagem fica com 384 de largura e o comprimento que a proporção pedir. Imagens deitadas são giradas para o lado comprido ficar ao longo do papel (`--nao-girar` evita isso). `--salvar x.bin` converte sem enviar e gera uma prévia `x.png`.
 
+### Escala de cinza (2 bits)
+
+Cada ponto pode ter 4 níveis: branco, cinza claro, cinza médio e preto.
+
+Cada linha de pontos da cabeça é formada por duas meias-linhas (o datasheet dá 16 linhas/mm na vertical), e cada meia-linha recebe o seu pulso DST. No modo cinza, a primeira meia-linha recebe o **pulso curto** e a segunda o **pulso longo**:
+
+| Nível | Pulsos | Escurecimento esperado (7,36 V) |
+|---|---|---|
+| 0 | nenhum | branco |
+| 1 | só o curto (560 µs) | ~20% |
+| 2 | só o longo (768 µs) | ~40% |
+| 3 | os dois | ~58% (preto) |
+
+- **Velocidade:** igual à do bitmap de 1 bit, porque os dois pulsos já existiam em cada linha.
+- **Formato:** por linha, largura/8 bytes do plano 0 (pulso curto) e largura/8 bytes do plano 1 (pulso longo). Ocupa o dobro de um bitmap de 1 bit; um 384x720 tem 69 KB.
+- **Pulsos:** ajustáveis pelo ESC `K` (`--pulsos-cinza` no `enviar.py`) e salvos na EEPROM.
+- **Prévia no display:** mostra os níveis 2 e 3.
+
+```
+python3 tools/enviar.py --porta COM3 --bitmap foto.jpg --grande --cinza --slot 11 --imprimir
+python3 tools/enviar.py --porta COM3 --teste-cinza --slot 15
+python3 tools/enviar.py --porta COM3 --pulsos-cinza 560,768
+```
+
+O `--cinza` faz pontilhado (Floyd-Steinberg) entre os 4 níveis, usando o escurecimento real de cada nível (`--niveis 0.34,0.68`, relativo ao preto).
+
+O `--teste-cinza` grava e imprime a régua de cinza:
+
+- os níveis 1, 2 e 3 cheios;
+- as misturas 0/1, 1/2 e 2/3 em xadrez, que é o que o pontilhado produz;
+- um degradê em 4 níveis e o mesmo degradê só em preto e branco, para comparar.
+
 ### Régua de calibração do DST
 
 Mede como o seu papel responde à largura do pulso de aquecimento. É a base para decidir se vale a pena a escala de cinza.
@@ -128,6 +163,14 @@ A régua tem cerca de 100 mm. Fotografe ou escaneie com luz uniforme e veja:
 - onde ela satura (para de escurecer);
 - quantos tons diferentes aparecem entre esses dois pontos.
 
+Resultado com o papel de bobina comum e VP = 7,36 V:
+
+- A barra sólida marca a partir de ~220 µs e satura em ~540 µs. O escurecimento máximo fica em ~59%, com pontinhos brancos; com 6,8 V era igual, então o limite é o papel.
+- O xadrez 50% (pontos isolados) continua escurecendo até 872 µs e chega a 46%, ou 0,78 do preto. Por isso:
+  - a densidade de bitmap padrão é 9 (872 µs);
+  - no modo 1 bit, o `enviar.py` clareia a imagem antes do pontilhado para compensar o espalhamento dos pontos (`--ganho-pontos 0.78`; `0` desliga).
+- Com 6,8 V o xadrez a 872 µs chegava só a 37%. Vale manter o VP em ~7,4 V (o máximo do datasheet é 8 V).
+
 ### Protocolo serial (38400 8N1, ESC = 0x1B)
 
 A velocidade passou de 9600 para 38400 baud, para os bitmaps grandes chegarem mais rápido (34,5 KB em ~9 s). Configure o RealTerm com 38400. Para voltar a 9600, troque `BAUD` no `main.c` e use `--baud 9600` no `enviar.py`.
@@ -141,11 +184,14 @@ O slot n vai de `0` a `9` e de `A` a `F` (slots 10 a 15).
 | ESC `F` n | seleciona a fonte n (`0`..`3`) |
 | ESC `B` n | recebe bitmap 320x240 no slot n: responde `PRONTO`, recebe 9600 bytes, responde `OK` |
 | ESC `G` n LL LH AL AH | recebe bitmap de qualquer tamanho no slot n. Largura = LL + 256·LH e altura = AL + 256·AH (bytes binários). Responde `PRONTO`, recebe largura/8 × altura bytes, responde `OK` (ou `ERRO tamanho`) |
+| ESC `Q` n LL LH AL AH | igual ao ESC `G`, mas em escala de cinza de 2 bits: recebe largura/8 × altura × 2 bytes |
 | ESC `P` n | imprime o bitmap do slot n |
 | ESC `V` n | mostra o bitmap do slot n no display |
-| ESC `D` n | densidade n (`0`..`9`): pulso DST de 350 a 800 µs |
+| ESC `D` n | densidade do texto n (`0`..`9`): pulso DST de 350 a 800 µs |
+| ESC `E` n | densidade do bitmap de 1 bit n (`0`..`9`): pulso de 440 a 872 µs |
+| ESC `K` cccLLL | pulsos do cinza em µs, 3 dígitos cada: curto e longo (ex.: ESC `K560768`), de 152 a 896 µs |
 | ESC `C` | imprime a régua de calibração do DST |
-| ESC `S` | responde `FONTE=f SLOT=s SLOTS=0000000000000000 DENSIDADE=d DST=...us` (1 = slot ocupado) |
+| ESC `S` | responde `FONTE=f SLOT=s SLOTS=0000000000000000 DENSIDADE=d DST=...us DENS_BMP=e DST_BMP=...us CINZA=curto/longous`. Em `SLOTS`, 1 = bitmap de 1 bit e 2 = cinza |
 
 As impressões respondem `OK`, `CANCELADO`, `ERRO sem papel` ou `ERRO temperatura`.
 
@@ -163,6 +209,8 @@ As impressões respondem `OK`, `CANCELADO`, `ERRO sem papel` ou `ERRO temperatur
 - recepção de bitmap com XON/XOFF (320x240 pelo ESC `B` e 384x720 pelo ESC `G`);
 - bitmap impresso igual ao enviado, prévia em várias telas e rejeição de tamanho inválido;
 - régua de calibração com a largura de pulso certa em cada faixa;
+- bitmap em cinza impresso igual ao enviado, com 1 pulso por meia-linha: curto no plano 0, longo no plano 1;
+- densidades de texto e de bitmap separadas e comandos ESC `E` e ESC `K`;
 - limite de pontos por acionamento e 2 pulsos DST por envio.
 
 As imagens do papel e do display ficam em `teste/saida/`.

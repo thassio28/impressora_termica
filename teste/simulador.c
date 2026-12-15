@@ -332,11 +332,11 @@ static void reiniciar_impresso(void) { n_impresso = 0; n_cab = 0; passos_motor =
 /* cada envio durante a impressao deve receber exatamente 2 pulsos, e nenhum
  * envio pode acontecer com o DST ativo. O primeiro envio (limpa o latch) e o
  * ultimo (antes de parar) sao ignorados. */
-static int conferir_pulsos(const char *nome)
+static int conferir_pulsos_n(const char *nome, int esperado)
 {
     int erros = 0;
     for (int i = 1; i < n_impresso - 1; i++)
-        if (pulsos[i] != 2)
+        if (pulsos[i] != esperado)
             erros++;
     if (erros || envio_com_dst || ocr_diferente) {
         printf("FALHA (%s): %d envios sem 2 pulsos, %d envios com DST ativo, "
@@ -344,6 +344,23 @@ static int conferir_pulsos(const char *nome)
         return 1;
     }
     return 0;
+}
+#define conferir_pulsos(nome) conferir_pulsos_n(nome, 2)
+
+/* largura (us) dos pulsos que as linhas com pontos receberam: todas devem
+ * ser "us_esperado" (o primeiro e o ultimo envio sao ignorados) */
+static int conferir_largura(const char *nome, int us_esperado)
+{
+    int erros = 0;
+    for (int i = 1; i < n_impresso - 1; i++) {
+        int pontos = 0;
+        for (int k = 0; k < 48; k++) pontos += impresso[i][k] != 0;
+        if (pontos && (TIMER0_TOPO - pulso_ocr[i]) * 8 != us_esperado)
+            erros++;
+    }
+    if (erros)
+        printf("FALHA (%s): %d envios sem o pulso de %d us\n", nome, erros, us_esperado);
+    return erros != 0;
 }
 
 int main(int argc, char **argv)
@@ -358,6 +375,8 @@ int main(int argc, char **argv)
     spi_init();
     carregar_fonte(0);
     selecionar_densidade(DENSIDADE_PADRAO);
+    selecionar_dens_bmp(DENS_BMP_PADRAO);
+    selecionar_cinza(0xFF, 0xFF);
     oled_ok = oled_init();
     menu_desenhar();
     salvar_oled("saida/oled_menu.pbm");
@@ -392,6 +411,7 @@ int main(int argc, char **argv)
             falhas++;
         }
         falhas += conferir_pulsos("texto");
+        falhas += conferir_largura("texto", (TIMER0_TOPO - ocr_densidade) * 8);
         sprintf(nome, "saida/texto_fonte%u.pbm", f);
         salvar_impresso(nome);
 
@@ -460,6 +480,7 @@ int main(int argc, char **argv)
         falhas++;
     }
     falhas += conferir_pulsos("bitmap");
+    falhas += conferir_largura("bitmap", (TIMER0_TOPO - ocr_bmp) * 8);
     salvar_impresso("saida/bitmap.pbm");
     {
         /* confere linha a linha no papel: avanco inicial e depois o bitmap */
@@ -502,7 +523,7 @@ int main(int argc, char **argv)
         processar_tudo();
         printf("upload 384x720: resposta \"%s\"\n", resposta);
         uint16_t l = 0, a = 0;
-        if (!slot_info(10, &l, &a) || l != GL || a != GA) {
+        if (!slot_info(10, &l, &a, 0) || l != GL || a != GA) {
             printf("FALHA: cabecalho do slot 10 (%ux%u)\n", l, a);
             falhas++;
         }
@@ -600,6 +621,142 @@ int main(int argc, char **argv)
             falhas++;
         }
         salvar_impresso("saida/calibracao.pbm");
+    }
+
+    /* ---------- densidade do bitmap e pulsos do cinza ---------- */
+    {
+        n_resposta = 0;
+        host_enviar("\x1b" "E7", 3);
+        processar_tudo();
+        if (ocr_bmp != TIMER0_TOPO - (DST_BMP_BASE_US + 7 * DST_BMP_PASSO_US) / 8 || dens_bmp != 7) {
+            printf("FALHA: ESC E 7\n");
+            falhas++;
+        }
+        n_resposta = 0;
+        host_enviar("\x1b" "K100800", 8);      /* curto fora da faixa */
+        processar_tudo();
+        if (!strstr(resposta, "ERRO pulsos")) {
+            printf("FALHA: ESC K invalido aceito: %s\n", resposta);
+            falhas++;
+        }
+        n_resposta = 0;
+        host_enviar("\x1b" "K600800", 8);
+        processar_tudo();
+        n_resposta = 0;
+        host_enviar("\x1bS", 2);
+        processar_tudo();
+        printf("status: %s", resposta);
+        if (!strstr(resposta, "DENS_BMP=7 DST_BMP=776us CINZA=600/800us")) {
+            printf("FALHA: status depois de ESC E / ESC K\n");
+            falhas++;
+        }
+        selecionar_dens_bmp(DENS_BMP_PADRAO);
+    }
+
+    /* ---------- cinza 2 bits 384x200 no slot 11 (ESC Q B) ---------- */
+    {
+        enum { CL = 384, CA = 200, BPL = CL / 8, CB = BPL * CA * 2 };
+        static uint8_t niv[CA][CL];
+        static uint8_t cz[CB];
+        static uint8_t pac[8 + CB];
+        for (int y = 0; y < CA; y++)
+            for (int x = 0; x < CL; x++) {
+                /* faixas verticais dos 4 niveis + diagonal escura */
+                int n = (x / 24) & 3;
+                if (y < 100 && x > 300) n = (x + y) % 4;   /* niveis misturados */
+                if (x == y) n = 3;
+                niv[y][x] = n;
+                if (n & 1) cz[(2 * y) * BPL + x / 8] |= 0x80 >> (x & 7);
+                if (n & 2) cz[(2 * y + 1) * BPL + x / 8] |= 0x80 >> (x & 7);
+            }
+        pac[0] = 0x1B; pac[1] = 'Q'; pac[2] = 'B';
+        pac[3] = CL & 0xFF; pac[4] = CL >> 8; pac[5] = CA & 0xFF; pac[6] = CA >> 8;
+        memcpy(pac + 7, cz, CB);
+        n_resposta = 0;
+        host_enviar(pac, 7 + CB);
+        processar_tudo();
+        printf("upload cinza 384x200: resposta \"%s\"\n", resposta);
+        uint16_t l = 0, a = 0;
+        uint8_t b = 0;
+        if (!slot_info(11, &l, &a, &b) || l != CL || a != CA || b != 2
+            || memcmp(memoria + SLOT_DADOS(11), cz, CB)) {
+            printf("FALHA: slot 11 (%ux%u, %u bits)\n", l, a, b);
+            falhas++;
+        }
+
+        reiniciar_impresso();
+        n_resposta = 0;
+        host_enviar("\x1bPB", 3);
+        processar_tudo();
+        int passos = imprimir_ate_fim();
+        printf("cinza: %d envios, %d periodos (%.2f s), max %d pontos/envio, resposta: %s",
+               n_impresso, passos, passos * 0.000928, max_pontos_envio, resposta);
+        if (max_pontos_envio > MAX_PONTOS) {
+            printf("FALHA: mais de %d pontos acionados juntos\n", MAX_PONTOS);
+            falhas++;
+        }
+        falhas += conferir_pulsos_n("cinza", 1);     /* 1 pulso por meia linha */
+
+        /* remonta as meias linhas: o papel anda meia linha a cada 2 passos.
+         * Meia linha par = plano curto, impar = plano longo. */
+        static uint8_t meia[2 * MAX_LINHAS][48];
+        static int meia_ocr[2 * MAX_LINHAS];
+        int n_meia = 0, erros = 0, ocr_err = 0;
+        memset(meia, 0, sizeof(meia));
+        for (int i = 0; i < 2 * MAX_LINHAS; i++) meia_ocr[i] = -1;
+        for (int i = 0; i < n_impresso; i++) {
+            /* o passo da propria interrupcao ainda nao foi contado quando a
+             * 1a parte e enviada; as partes seguintes (motor parado) ja o
+             * incluem: (passo + 1) / 2 junta as duas na mesma meia linha */
+            int h = (int)((impresso_passo[i] + 1) / 2);
+            int pontos = 0;
+            for (int k = 0; k < 48; k++) { meia[h][k] |= impresso[i][k]; pontos += impresso[i][k] != 0; }
+            if (pontos) {
+                if (meia_ocr[h] >= 0 && meia_ocr[h] != pulso_ocr[i]) ocr_err++;
+                meia_ocr[h] = pulso_ocr[i];
+            }
+            if (h + 1 > n_meia) n_meia = h + 1;
+        }
+        int h0 = LINHAS_AVANCO_INICIO * 2;
+        for (int y = 0; y < CA; y++)
+            for (int p = 0; p < 2; p++) {
+                int h = h0 + 2 * y + p;
+                if (memcmp(meia[h], cz + (2 * y + p) * BPL, BPL)) erros++;
+                if (meia_ocr[h] >= 0 && meia_ocr[h] != (p ? ocr_longo : ocr_curto)) ocr_err++;
+            }
+        if (n_meia != h0 + 2 * CA + LINHAS_AVANCO_FIM * 2) erros++;
+        printf("cinza impresso %s, pulsos %s (curto %d us, longo %d us), %d meias linhas\n",
+               erros ? "DIFERENTE do enviado" : "igual ao enviado",
+               ocr_err ? "ERRADOS" : "certos",
+               (TIMER0_TOPO - ocr_curto) * 8, (TIMER0_TOPO - ocr_longo) * 8, n_meia);
+        falhas += erros != 0 || ocr_err != 0;
+
+        /* imagem do papel em tons: nivel = curto + 2 * longo */
+        FILE *f = fopen("saida/cinza.pgm", "wb");
+        fprintf(f, "P5\n384 %d\n255\n", n_meia / 2);
+        for (int y = 0; y < n_meia / 2; y++)
+            for (int x = 0; x < 384; x++) {
+                int n = ((meia[2 * y][x / 8] >> (7 - (x & 7))) & 1)
+                      | (((meia[2 * y + 1][x / 8] >> (7 - (x & 7))) & 1) << 1);
+                static const uint8_t tom[4] = { 255, 170, 85, 0 };
+                fputc(tom[n], f);
+            }
+        fclose(f);
+
+        previa_abrir(JOB_BITMAP);
+        salvar_oled("saida/oled_previa_cinza.pbm");
+        tela = TELA_MENU;
+        char rot[24];
+        menu_rotulo(M_SLOT, rot);
+        printf("menu: \"%s\"\n", rot);
+        if (strcmp(rot, "Slot 11 384x200c")) falhas++;
+        n_resposta = 0;
+        host_enviar("\x1bS", 2);
+        processar_tudo();
+        if (!strstr(resposta, "SLOTS=0010000000120000")) {
+            printf("FALHA: SLOTS no status: %s", resposta);
+            falhas++;
+        }
     }
 
     /* slot vazio */

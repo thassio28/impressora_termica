@@ -33,8 +33,8 @@ Exemplos:
   # texto 350..800 us (padrao 5), bitmap de 1 bit 440..872 us (padrao 9)
   python3 enviar.py --porta COM3 --densidade 5 --densidade-bitmap 9
 
-  # pulsos da escala de cinza em us: curto,longo (padrao 560,768)
-  python3 enviar.py --porta COM3 --pulsos-cinza 560,768
+  # pulsos da escala de cinza em us: curto,longo (padrao 448,576)
+  python3 enviar.py --porta COM3 --pulsos-cinza 448,576
 
   # reguas de calibracao: do pulso DST (16 faixas de 152 a 872 us) e da
   # escala de cinza (niveis, misturas e degrades; grava no --slot e imprime)
@@ -60,7 +60,7 @@ Calibracao (regua do DST com VP = 7,36 V, papel de bobina comum):
   - o xadrez 50% a 872 us escurece 46%, ou seja 0,78 do maximo: os pontos
     isolados se espalham e os meios-tons ficam escuros demais. --ganho-pontos
     0.78 (padrao) clareia a imagem antes do pontilhado de 1 bit para compensar;
-  - niveis do cinza (escurecimento relativo ao preto): --niveis 0.34,0.68.
+  - niveis do cinza (escurecimento relativo ao preto): --niveis 0.40,0.70.
 """
 import argparse
 import math
@@ -73,7 +73,7 @@ LARGURA_MAX = 384                   # largura da cabeca
 BYTES_MAX = 128 * 1024 - 256        # dados por slot (slot de 128 KB - cabecalho)
 NUM_SLOTS = 16
 ESC = b"\x1b"
-NIVEIS_PADRAO = (0.34, 0.68)        # escurecimento dos niveis 1 e 2 (3 = 1.0)
+NIVEIS_PADRAO = (0.40, 0.70)        # escurecimento dos niveis 1 e 2 (3 = 1.0)
 GANHO_PADRAO = 0.78                 # escurecimento relativo do xadrez 50%
 
 
@@ -437,7 +437,7 @@ def main():
     ap.add_argument("--cinza", action="store_true",
                     help="escala de cinza de 2 bits (4 niveis) com pontilhado")
     ap.add_argument("--niveis", default="%g,%g" % NIVEIS_PADRAO,
-                    help="escurecimento dos niveis 1 e 2 em relacao ao preto (0.34,0.68)")
+                    help="escurecimento dos niveis 1 e 2 em relacao ao preto (0.40,0.70)")
     ap.add_argument("--ganho-pontos", type=float, default=GANHO_PADRAO,
                     help="escurecimento relativo do xadrez 50%% para compensar o "
                          "espalhamento dos pontos no modo 1 bit (0.78; 0 = desliga)")
@@ -455,7 +455,7 @@ def main():
     ap.add_argument("--densidade-bitmap", type=int,
                     help="densidade do bitmap de 1 bit: 0 (440 us) a 9 (872 us), padrao 9")
     ap.add_argument("--pulsos-cinza",
-                    help="pulsos do cinza em us, curto,longo (padrao 560,768; 152 a 896)")
+                    help="pulsos do cinza em us, curto,longo (padrao 448,576; 152 a 896)")
     ap.add_argument("--imprimir-texto", action="store_true")
     ap.add_argument("--calibrar", action="store_true",
                     help="imprime a regua de calibracao do pulso DST (152 a 872 us)")

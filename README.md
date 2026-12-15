@@ -115,12 +115,14 @@ Cada ponto pode ter 4 níveis: branco, cinza claro, cinza médio e preto.
 
 Cada linha de pontos da cabeça é formada por duas meias-linhas (o datasheet dá 16 linhas/mm na vertical), e cada meia-linha recebe o seu pulso DST. No modo cinza, a primeira meia-linha recebe o **pulso curto** e a segunda o **pulso longo**:
 
-| Nível | Pulsos | Escurecimento esperado (7,36 V) |
+| Nível | Pulsos | Escurecimento medido (7,36 V) |
 |---|---|---|
 | 0 | nenhum | branco |
-| 1 | só o curto (560 µs) | ~20% |
-| 2 | só o longo (768 µs) | ~40% |
-| 3 | os dois | ~58% (preto) |
+| 1 | só o curto (448 µs) | ~20% |
+| 2 | só o longo (576 µs) | ~33% |
+| 3 | os dois | ~46% (preto) |
+
+Os valores padrão (448/576 µs) vieram de duas réguas de cinza (`--teste-cinza`), impressas com 560/768 e 400/640 µs. Nesse papel a faixa útil de um pulso só é estreita. Um curto mais fraco faz os pontos isolados sumirem. Um longo mais forte deixa o nível 2 quase igual ao preto. Numa foto, o cinza sai parecido com o modo de 1 bit, porém mais suave, com menos grão nos tons médios. Com um papel de melhor qualidade, vale imprimir a régua de novo e ajustar `--pulsos-cinza` e `--niveis`.
 
 - **Velocidade:** igual à do bitmap de 1 bit, porque os dois pulsos já existiam em cada linha.
 - **Formato:** por linha, largura/8 bytes do plano 0 (pulso curto) e largura/8 bytes do plano 1 (pulso longo). Ocupa o dobro de um bitmap de 1 bit; um 384x720 tem 69 KB.
@@ -130,10 +132,10 @@ Cada linha de pontos da cabeça é formada por duas meias-linhas (o datasheet d�
 ```
 python3 tools/enviar.py --porta COM3 --bitmap foto.jpg --grande --cinza --slot 11 --imprimir
 python3 tools/enviar.py --porta COM3 --teste-cinza --slot 15
-python3 tools/enviar.py --porta COM3 --pulsos-cinza 560,768
+python3 tools/enviar.py --porta COM3 --pulsos-cinza 448,576
 ```
 
-O `--cinza` faz pontilhado (Floyd-Steinberg) entre os 4 níveis, usando o escurecimento real de cada nível (`--niveis 0.34,0.68`, relativo ao preto).
+O `--cinza` faz pontilhado (Floyd-Steinberg) entre os 4 níveis, usando o escurecimento real de cada nível (`--niveis 0.40,0.70`, relativo ao preto).
 
 O `--teste-cinza` grava e imprime a régua de cinza:
 
@@ -189,7 +191,7 @@ O slot n vai de `0` a `9` e de `A` a `F` (slots 10 a 15).
 | ESC `V` n | mostra o bitmap do slot n no display |
 | ESC `D` n | densidade do texto n (`0`..`9`): pulso DST de 350 a 800 µs |
 | ESC `E` n | densidade do bitmap de 1 bit n (`0`..`9`): pulso de 440 a 872 µs |
-| ESC `K` cccLLL | pulsos do cinza em µs, 3 dígitos cada: curto e longo (ex.: ESC `K560768`), de 152 a 896 µs |
+| ESC `K` cccLLL | pulsos do cinza em µs, 3 dígitos cada: curto e longo (ex.: ESC `K448576`), de 152 a 896 µs |
 | ESC `C` | imprime a régua de calibração do DST |
 | ESC `S` | responde `FONTE=f SLOT=s SLOTS=0000000000000000 DENSIDADE=d DST=...us DENS_BMP=e DST_BMP=...us CINZA=curto/longous`. Em `SLOTS`, 1 = bitmap de 1 bit e 2 = cinza |
 

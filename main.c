@@ -50,7 +50,7 @@
  *  ESC 'D' n         densidade do texto n ('0'..'9'): pulso de 350 a 800 us
  *  ESC 'E' n         densidade do bitmap de 1 bit ('0'..'9'): 440 a 872 us
  *  ESC 'K' cccLLL    pulsos do cinza em us, 3 digitos cada: curto e longo
- *                    (ex. ESC K 560768). De 152 a 896 us, multiplos de 8.
+ *                    (ex. ESC K 448576). De 152 a 896 us, multiplos de 8.
  *  ESC 'C'           imprime a regua de calibracao do DST
  *  ESC 'S'           responde "FONTE=f SLOT=s SLOTS=1020000000000000
  *                    DENSIDADE=d DST=..us DENS_BMP=e DST_BMP=..us
@@ -110,8 +110,8 @@
  * Padrao pela regua a 7,36 V: curto ~ barra solida de 280 us (~20%),
  * longo ~ barra de 385 us (~40%), os dois juntos = preto (~58%).
  * Cada pulso cabe num periodo do Timer0 e W = 1856 us >= t + 500 us. */
-#define CINZA_CURTO_US         560
-#define CINZA_LONGO_US         768
+#define CINZA_CURTO_US         448
+#define CINZA_LONGO_US         576
 #define CINZA_MIN_US           152
 #define CINZA_MAX_US           896
 #define TIMER0_TOPO            115  /* periodo do passo = 116 x 8 us = 928 us */

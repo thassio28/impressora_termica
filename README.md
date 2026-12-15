@@ -45,6 +45,7 @@ Novas funções: display OLED SSD1306 128x64 (I2C) com menu, seleção de fonte,
 | `oled.c/.h` | driver do SSD1306 sem framebuffer (a RAM do ATmega328 é pequena) |
 | `font.h` | fontes de impressão e tabela `fontes[]` usada no menu |
 | `tools/enviar.py` | envia texto, comandos e imagens pela serial (converte jpg/png para bitmap) |
+| `tools/web/index.html` | a mesma coisa pelo navegador (Web Serial), sem instalar nada |
 | `tools/gerar_fonte.py` | gera novas fontes no formato do `font.h` |
 | `teste/` | simulador no PC: roda o firmware com memória, cabeça e display simulados |
 
@@ -108,6 +109,23 @@ python3 tools/enviar.py --porta COM3 --fonte 2 --texto "Ola mundo" --imprimir-te
 ```
 
 Com `--grande` a imagem fica com 384 de largura e o comprimento que a proporção pedir. Imagens deitadas são giradas para o lado comprido ficar ao longo do papel (`--nao-girar` evita isso). `--salvar x.bin` converte sem enviar e gera uma prévia `x.png`.
+
+### Página web (Web Serial)
+
+`tools/web/index.html` faz o mesmo que o `enviar.py`, direto no navegador e sem instalar Python. É um arquivo único, sem dependências:
+
+- **Imagem:** arraste, escolha ou cole uma imagem; tamanho grande (384 de largura), clássico 320x240 ou personalizado. Converte para 1 bit (com compensação dos pontos) ou para cinza de 2 bits, com prévia na hora, envia para um slot e imprime. Também aceita .bin e vetor C, baixa o .bin e a prévia .png, e gera a régua de cinza.
+- **Texto:** escolha da fonte, envio e impressão.
+- **Impressora:** densidades, pulsos do cinza, imprimir ou ver um slot no display, régua do DST e leitura do estado, com o mapa dos 16 slots.
+
+Funciona no Chrome, no Edge e no Opera do computador. O Firefox e o Safari não têm a Web Serial. A página precisa ser aberta por `https://` (por exemplo, pelo GitHub Pages do repositório) ou por `localhost`:
+
+```
+cd tools/web
+python3 -m http.server 8000
+```
+
+e abra `http://localhost:8000`. O controle de fluxo XON/XOFF é feito pela própria página, que limita os bytes em trânsito para respeitar o buffer de 512 bytes do firmware.
 
 ### Escala de cinza (2 bits)
 

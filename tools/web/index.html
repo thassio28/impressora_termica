@@ -1,0 +1,882 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Impressora térmica</title>
+<style>
+:root {
+  --bg: #f4f2ee; --painel: #ffffff; --texto: #1f1d1a; --suave: #6b665e;
+  --borda: #dcd7cf; --destaque: #1d6b5c; --destaque-txt: #ffffff;
+  --erro: #b3261e; --ok: #1d6b5c; --campo: #fbfaf8; --log: #191816; --log-txt: #d8d4cc;
+  --papel: #fffdf7;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #161514; --painel: #201f1d; --texto: #ece8e1; --suave: #a39d93;
+    --borda: #37342f; --destaque: #4fb39c; --destaque-txt: #0f1a17;
+    --erro: #f2867d; --ok: #4fb39c; --campo: #1a1917; --log: #0f0e0d; --log-txt: #cfcac1;
+    --papel: #f6f3ea;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--texto);
+  font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+header { padding: 18px 16px 6px; max-width: 1180px; margin: 0 auto;
+  display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; }
+h1 { font-size: 21px; margin: 0; letter-spacing: -0.01em; }
+h2 { font-size: 15px; margin: 0 0 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--suave); }
+main { max-width: 1180px; margin: 0 auto; padding: 8px 16px 32px;
+  display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+@media (max-width: 860px) { main { grid-template-columns: minmax(0, 1fr); } }
+section { background: var(--painel); border: 1px solid var(--borda); border-radius: 10px; padding: 16px; min-width: 0; }
+.largo { grid-column: 1 / -1; }
+.linha { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-bottom: 10px; }
+label { display: inline-flex; gap: 6px; align-items: center; }
+.campo { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; font-size: 13px; color: var(--suave); }
+.campo > input, .campo > select { color: var(--texto); }
+input[type=number], input[type=text], select, textarea {
+  font: inherit; color: var(--texto); background: var(--campo); border: 1px solid var(--borda);
+  border-radius: 6px; padding: 6px 8px; min-width: 0; }
+input[type=number] { width: 84px; }
+textarea { width: 100%; min-height: 96px; resize: vertical; }
+button { font: inherit; border: 1px solid var(--borda); background: var(--campo); color: var(--texto);
+  border-radius: 6px; padding: 7px 12px; cursor: pointer; }
+button.principal { background: var(--destaque); color: var(--destaque-txt); border-color: var(--destaque); font-weight: 600; }
+button:disabled { opacity: 0.45; cursor: not-allowed; }
+.estado { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; color: var(--suave); }
+.ponto { width: 10px; height: 10px; border-radius: 50%; background: var(--borda); }
+.ponto.on { background: var(--ok); }
+.aviso { border: 1px solid var(--erro); color: var(--erro); border-radius: 8px; padding: 10px 12px; margin: 0 16px; }
+.aviso[hidden] { display: none; }
+.soltar { border: 2px dashed var(--borda); border-radius: 8px; padding: 14px; text-align: center; color: var(--suave); margin-bottom: 12px; }
+.soltar.ativo { border-color: var(--destaque); color: var(--destaque); }
+.previa { background: var(--papel); border: 1px solid var(--borda); border-radius: 6px; padding: 12px;
+  overflow: auto; max-height: 640px; text-align: center; }
+.previa canvas { image-rendering: pixelated; max-width: 100%; height: auto; background: #fff; }
+.info { font-size: 13px; color: var(--suave); margin: 8px 0 12px; font-variant-numeric: tabular-nums; }
+.barra { height: 6px; background: var(--borda); border-radius: 3px; overflow: hidden; margin: 6px 0 2px; }
+.barra > div { height: 100%; width: 0; background: var(--destaque); transition: width 0.15s; }
+.slots { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 4px; margin-top: 4px; }
+.slots span { font-size: 12px; text-align: center; padding: 4px 0; border-radius: 4px; border: 1px solid var(--borda); color: var(--suave); }
+.slots span.b1 { background: var(--texto); color: var(--painel); border-color: var(--texto); }
+.slots span.b2 { background: var(--suave); color: var(--painel); border-color: var(--suave); }
+pre#log { background: var(--log); color: var(--log-txt); border-radius: 8px; padding: 10px 12px; margin: 0;
+  height: 180px; overflow: auto; font: 12.5px/1.4 ui-monospace, Consolas, monospace; white-space: pre-wrap; }
+details summary { cursor: pointer; color: var(--suave); margin-bottom: 8px; }
+.oculto { display: none !important; }
+small { color: var(--suave); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Impressora térmica V2</h1>
+  <div class="linha" style="margin:0">
+    <label class="campo" style="flex-direction:row;align-items:center">Velocidade
+      <select id="baud"><option>38400</option><option>9600</option></select></label>
+    <button id="conectar" class="principal">Conectar</button>
+    <span class="estado"><span id="ponto" class="ponto"></span><span id="estado">desconectada</span></span>
+  </div>
+</header>
+<p id="semSerial" class="aviso" hidden>Este navegador não tem a Web Serial API. Use o Chrome, o Edge ou o Opera no computador, abrindo a página por https:// ou localhost. A conversão e o download do .bin funcionam mesmo assim.</p>
+
+<main>
+<section>
+  <h2>Imagem</h2>
+  <div id="soltar" class="soltar">Arraste uma imagem aqui ou
+    <label style="display:inline"><u style="cursor:pointer">escolha um arquivo</u>
+      <input id="arquivo" type="file" accept="image/*,.bin,.h,.c,.txt" hidden></label>
+    <div><small>JPG, PNG, BMP... ou .bin / vetor C (informe o tamanho em "Personalizado")</small></div>
+  </div>
+  <div class="linha">
+    <label class="campo">Tamanho
+      <select id="tamanho">
+        <option value="grande">Grande: 384 de largura, altura pela proporção</option>
+        <option value="classico">Clássico 320 x 240</option>
+        <option value="pers">Personalizado</option>
+      </select></label>
+    <label class="campo">Modo
+      <select id="modo">
+        <option value="1">1 bit (preto e branco)</option>
+        <option value="2">Cinza 2 bits (4 níveis)</option>
+      </select></label>
+  </div>
+  <div id="persCampos" class="linha oculto">
+    <label class="campo">Largura (múltipla de 8)<input id="largura" type="number" min="8" max="384" step="8" value="384"></label>
+    <label class="campo">Altura (0 = proporção)<input id="altura" type="number" min="0" max="2725" value="0"></label>
+  </div>
+  <div class="linha">
+    <label class="campo">Girar
+      <select id="girar">
+        <option value="auto">Automático</option>
+        <option value="sim">Sempre 90°</option>
+        <option value="nao">Nunca</option>
+      </select></label>
+    <label><input id="inverter" type="checkbox"> Inverter</label>
+  </div>
+  <details>
+    <summary>Ajustes finos</summary>
+    <div class="linha so1">
+      <label class="campo">Compensação dos pontos (0 = desliga)<input id="ganho" type="number" min="0" max="1" step="0.01" value="0.78"></label>
+      <label class="campo">Limiar fixo (vazio = pontilhado)<input id="limiar" type="number" min="0" max="255" placeholder="—"></label>
+    </div>
+    <div class="linha so2 oculto">
+      <label class="campo">Nível 1 (relativo ao preto)<input id="nivel1" type="number" min="0.01" max="0.98" step="0.01" value="0.40"></label>
+      <label class="campo">Nível 2<input id="nivel2" type="number" min="0.02" max="0.99" step="0.01" value="0.70"></label>
+    </div>
+  </details>
+  <div class="linha">
+    <label class="campo">Slot<select id="slot"></select></label>
+    <button id="enviarImg" class="principal" disabled>Enviar e imprimir</button>
+    <button id="enviarSo" disabled>Só gravar</button>
+  </div>
+  <div class="linha">
+    <button id="baixarBin" disabled>Baixar .bin</button>
+    <button id="baixarPng" disabled>Baixar prévia .png</button>
+    <button id="regua">Régua de cinza</button>
+  </div>
+  <div class="barra"><div id="progresso"></div></div>
+  <div id="progressoTxt" class="info" style="margin-top:0"></div>
+</section>
+
+<section>
+  <h2>Prévia</h2>
+  <div id="info" class="info">Nenhuma imagem carregada.</div>
+  <div class="previa"><canvas id="previa" width="384" height="1"></canvas></div>
+  <div class="linha" style="margin-top:10px">
+    <label><input id="zoom" type="checkbox"> Tamanho real dos pixels (1:1)</label>
+  </div>
+</section>
+
+<section>
+  <h2>Texto</h2>
+  <textarea id="texto" maxlength="480" placeholder="Até 480 caracteres. Enter quebra a linha."></textarea>
+  <div class="info" id="textoInfo">0 / 480</div>
+  <div class="linha">
+    <label class="campo">Fonte<select id="fonte">
+      <option value="0">Fonte 0</option><option value="1">Fonte 1</option>
+      <option value="2">Fonte 2</option><option value="3">Fonte 3</option></select></label>
+    <button id="imprimirTexto" class="principal" disabled>Enviar e imprimir</button>
+    <button id="guardarTexto" disabled>Só guardar</button>
+    <button id="reimprimirTexto" disabled>Imprimir o guardado</button>
+  </div>
+</section>
+
+<section>
+  <h2>Impressora</h2>
+  <div class="linha">
+    <label class="campo">Densidade do texto (0..9)<input id="dens" type="number" min="0" max="9" value="5"></label>
+    <label class="campo">Densidade do bitmap (0..9)<input id="densBmp" type="number" min="0" max="9" value="9"></label>
+    <button id="aplicarDens" disabled>Aplicar</button>
+  </div>
+  <div class="linha">
+    <label class="campo">Pulso curto do cinza (µs)<input id="curto" type="number" min="152" max="896" step="8" value="448"></label>
+    <label class="campo">Pulso longo (µs)<input id="longo" type="number" min="152" max="896" step="8" value="576"></label>
+    <button id="aplicarPulsos" disabled>Aplicar</button>
+  </div>
+  <div class="linha">
+    <label class="campo">Slot<select id="slot2"></select></label>
+    <button id="imprimirSlot" disabled>Imprimir</button>
+    <button id="verSlot" disabled>Ver no display</button>
+  </div>
+  <div class="linha">
+    <button id="calibrar" disabled>Régua do DST</button>
+    <button id="status" disabled>Ler estado</button>
+  </div>
+  <div class="campo">Slots (preto = 1 bit, cinza = 2 bits)</div>
+  <div id="slots" class="slots"></div>
+</section>
+
+<section class="largo">
+  <h2>Comunicação</h2>
+  <pre id="log"></pre>
+</section>
+</main>
+
+<script>
+"use strict";
+// ---------------------------------------------------------------------------
+// Constantes (iguais ao enviar.py / firmware)
+// ---------------------------------------------------------------------------
+const LARGURA_MAX = 384;
+const BYTES_MAX = 128 * 1024 - 256;
+const NUM_SLOTS = 16;
+const ESC = 0x1b, XON = 0x11, XOFF = 0x13;
+const $ = id => document.getElementById(id);
+
+function log(msg) {
+  const el = $("log");
+  el.textContent += msg + "\n";
+  if (el.textContent.length > 20000) el.textContent = el.textContent.slice(-15000);
+  el.scrollTop = el.scrollHeight;
+}
+const dormir = ms => new Promise(r => setTimeout(r, ms));
+const letraSlot = s => "0123456789ABCDEF".charCodeAt(s);
+const alturaMaxima = (largura, bits) => Math.floor(BYTES_MAX / (largura / 8 * bits));
+
+function conferirTamanho(largura, altura, bits) {
+  if (largura % 8 || largura < 8 || largura > LARGURA_MAX)
+    throw new Error("a largura deve ser múltipla de 8, de 8 a " + LARGURA_MAX);
+  if (altura < 1 || largura / 8 * altura * bits > BYTES_MAX)
+    throw new Error("a altura deve ser de 1 a " + alturaMaxima(largura, bits) +
+                    " para largura " + largura + " com " + bits + " bit(s)");
+}
+
+// ---------------------------------------------------------------------------
+// Processamento da imagem (porte do enviar.py)
+// ---------------------------------------------------------------------------
+
+// reduz em etapas de metade para um resultado próximo do LANCZOS
+function redimensionar(fonte, sw, sh, tw, th) {
+  let atual = fonte, w = sw, h = sh;
+  while (w / 2 >= tw && h / 2 >= th) {
+    const c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round(w / 2)); c.height = Math.max(1, Math.round(h / 2));
+    const x = c.getContext("2d");
+    x.imageSmoothingQuality = "high";
+    x.drawImage(atual, 0, 0, w, h, 0, 0, c.width, c.height);
+    atual = c; w = c.width; h = c.height;
+  }
+  const c = document.createElement("canvas");
+  c.width = tw; c.height = th;
+  const x = c.getContext("2d");
+  x.imageSmoothingQuality = "high";
+  x.drawImage(atual, 0, 0, w, h, 0, 0, tw, th);
+  return c;
+}
+
+// imagem -> {px: Uint8Array tons de cinza (0 = preto), largura, altura}
+function prepararImagem(img, largura, altura, bits, girarOpc) {
+  const w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+  let girar;
+  if (girarOpc === "auto") {
+    const emPe = altura === 0 || altura > largura;
+    girar = (h > w) !== emPe;
+  } else girar = girarOpc === "sim";
+  const sw = girar ? h : w, sh = girar ? w : h;
+  if (altura === 0) {
+    altura = Math.max(1, Math.round(sh * largura / sw));
+    altura = Math.min(altura, alturaMaxima(largura, bits));
+  }
+  conferirTamanho(largura, altura, bits);
+  const esc = Math.min(largura / sw, altura / sh);
+  const dw = Math.max(1, Math.round(sw * esc)), dh = Math.max(1, Math.round(sh * esc));
+  // na orientação original da imagem
+  const iw = girar ? dh : dw, ih = girar ? dw : dh;
+  const reduzida = redimensionar(img, w, h, iw, ih);
+
+  const c = document.createElement("canvas");
+  c.width = largura; c.height = altura;
+  const x = c.getContext("2d");
+  x.fillStyle = "#fff"; x.fillRect(0, 0, largura, altura);
+  x.save();
+  x.translate(Math.floor((largura - dw) / 2) + dw / 2, Math.floor((altura - dh) / 2) + dh / 2);
+  if (girar) x.rotate(-Math.PI / 2);     // 90° anti-horário, como o PIL
+  x.drawImage(reduzida, -iw / 2, -ih / 2, iw, ih);
+  x.restore();
+  const rgba = x.getImageData(0, 0, largura, altura).data;
+  const px = new Uint8Array(largura * altura);
+  for (let i = 0, j = 0; i < px.length; i++, j += 4)
+    px[i] = Math.round((rgba[j] * 299 + rgba[j + 1] * 587 + rgba[j + 2] * 114) / 1000);
+  return { px, largura, altura };
+}
+
+// clareia a imagem para compensar o espalhamento dos pontos isolados
+function tabelaGanho(ganho) {
+  const k = Math.max(0, (ganho - 0.5) / 0.25);
+  const tab = new Uint8Array(256);
+  for (let v = 0; v < 256; v++) {
+    const d = 1 - v / 255;
+    let c = k < 1e-6 ? d : ((1 + k) - Math.sqrt((1 + k) ** 2 - 4 * k * d)) / (2 * k);
+    tab[v] = Math.round(255 * (1 - Math.min(1, Math.max(0, c))));
+  }
+  return tab;
+}
+
+// 1 bit: Floyd-Steinberg (ou limiar fixo). Bit 1 = ponto preto, MSB = esquerda
+function para1bit(img, inverter, limiar, ganho) {
+  const { largura: L, altura: A } = img;
+  let px = Float32Array.from(img.px);
+  if (inverter) for (let i = 0; i < px.length; i++) px[i] = 255 - px[i];
+  const bpl = L / 8, dados = new Uint8Array(bpl * A);
+  const preto = (x, y) => { dados[y * bpl + (x >> 3)] |= 0x80 >> (x & 7); };
+  if (limiar !== null) {
+    for (let y = 0; y < A; y++) for (let x = 0; x < L; x++)
+      if (px[y * L + x] < limiar) preto(x, y);
+    return dados;
+  }
+  if (ganho && ganho > 0.5) {
+    const tab = tabelaGanho(ganho);
+    for (let i = 0; i < px.length; i++) px[i] = tab[px[i]];
+  }
+  for (let y = 0; y < A; y++) {
+    for (let x = 0; x < L; x++) {
+      const i = y * L + x, v = px[i];
+      const branco = v > 128;
+      if (!branco) preto(x, y);
+      const err = v - (branco ? 255 : 0);
+      if (x + 1 < L) px[i + 1] += err * 7 / 16;
+      if (y + 1 < A) {
+        if (x > 0) px[i + L - 1] += err * 3 / 16;
+        px[i + L] += err * 5 / 16;
+        if (x + 1 < L) px[i + L + 1] += err / 16;
+      }
+    }
+  }
+  return dados;
+}
+
+// Floyd-Steinberg (serpentina) para 4 níveis no espaço do escurecimento real
+function pontilharNiveis(img, niveis, inverter) {
+  const { px, largura: L, altura: A } = img;
+  const v = [0, niveis[0], niveis[1], 1];
+  const esc = (y) => {
+    const a = new Float64Array(L + 2);
+    for (let x = 0; x < L; x++) {
+      const p = px[y * L + x];
+      a[x + 1] = inverter ? p / 255 : 1 - p / 255;
+    }
+    return a;
+  };
+  const saida = [];
+  let prox = esc(0);
+  for (let y = 0; y < A; y++) {
+    const atual = prox;
+    prox = y + 1 < A ? esc(y + 1) : new Float64Array(L + 2);
+    const niv = new Uint8Array(L);
+    const direita = y % 2 === 0, d = direita ? 1 : -1;
+    for (let n = 0; n < L; n++) {
+      const x = direita ? n : L - 1 - n, i = x + 1, val = atual[i];
+      let nv = 0, melhor = Math.abs(val);
+      for (let k = 1; k <= 3; k++) {
+        const e = Math.abs(val - v[k]);
+        if (e < melhor) { melhor = e; nv = k; }
+      }
+      niv[x] = nv;
+      const err = val - v[nv];
+      atual[i + d] += err * 7 / 16;
+      prox[i - d] += err * 3 / 16;
+      prox[i] += err * 5 / 16;
+      prox[i + d] += err * 1 / 16;
+    }
+    saida.push(niv);
+  }
+  return saida;
+}
+
+// níveis 0..3 -> por linha: plano 0 (pulso curto) e plano 1 (pulso longo)
+function empacotarNiveis(linhas) {
+  const L = linhas[0].length, bpl = L / 8;
+  const out = new Uint8Array(linhas.length * bpl * 2);
+  linhas.forEach((niv, y) => {
+    for (let plano = 0; plano < 2; plano++) {
+      const base = (2 * y + plano) * bpl;
+      for (let x = 0; x < L; x++)
+        if ((niv[x] >> plano) & 1) out[base + (x >> 3)] |= 0x80 >> (x & 7);
+    }
+  });
+  return out;
+}
+
+// régua de cinza 384 x N (igual à do enviar.py --teste-cinza)
+function reguaCinza(niveis) {
+  const L = LARGURA_MAX, linhas = [];
+  const c = document.createElement("canvas");
+  c.width = L; c.height = 18;
+  const x = c.getContext("2d");
+  const rotulo = (texto) => {
+    x.fillStyle = "#fff"; x.fillRect(0, 0, L, 18);
+    x.fillStyle = "#000"; x.font = "14px sans-serif"; x.textBaseline = "top";
+    x.fillText(texto, 8, 2);
+    const d = x.getImageData(0, 0, L, 18).data;
+    for (let y = 0; y < 18; y++) {
+      const l = new Uint8Array(L);
+      for (let i = 0; i < L; i++) l[i] = d[(y * L + i) * 4] < 128 ? 3 : 0;
+      linhas.push(l);
+    }
+  };
+  const branco = n => { for (let i = 0; i < n; i++) linhas.push(new Uint8Array(L)); };
+  const barra = (a, b, n = 32) => {
+    for (let y = 0; y < n; y++) {
+      const l = new Uint8Array(L);
+      for (let i = 32; i < L - 32; i++) l[i] = (i + y) % 2 === 0 ? a : b;
+      linhas.push(l);
+    }
+  };
+  rotulo("Regua de cinza (2 bits)"); branco(8);
+  for (const [t, a, b] of [["nivel 1 - pulso curto", 1, 1], ["nivel 2 - pulso longo", 2, 2],
+      ["nivel 3 - os dois (preto)", 3, 3], ["mistura 0/1", 0, 1], ["mistura 1/2", 1, 2],
+      ["mistura 2/3", 2, 3]]) { rotulo(t); barra(a, b); branco(8); }
+  const W = L - 64, deg = new Uint8Array(W * 64);
+  for (let y = 0; y < 64; y++) for (let i = 0; i < W; i++)
+    deg[y * W + i] = Math.round(255 * (1 - i / (W - 1)));
+  for (const [t, nv] of [["degrade 4 niveis", niveis], ["degrade 1 bit (so preto)", [2, 2]]]) {
+    rotulo(t);
+    for (const niv of pontilharNiveis({ px: deg, largura: W, altura: 64 }, nv, false)) {
+      const l = new Uint8Array(L); l.set(niv, 32); linhas.push(l);
+    }
+    branco(8);
+  }
+  branco(16);
+  return { dados: empacotarNiveis(linhas), largura: L, altura: linhas.length, bits: 2 };
+}
+
+// .bin (1, 2 ou 8 bits) ou vetor C
+function carregarBruto(nome, conteudo, largura, altura, bits, opc) {
+  if (!altura) throw new Error("para .bin / vetor C escolha \"Personalizado\" e informe a altura");
+  if (/\.bin$/i.test(nome)) {
+    conferirTamanho(largura, altura, bits);
+    const d = new Uint8Array(conteudo);
+    if (d.length === largura * altura / 8 * bits) {
+      const dados = d.slice();
+      if (opc.inverter && bits === 1) for (let i = 0; i < dados.length; i++) dados[i] ^= 0xff;
+      return { dados, largura, altura, bits };
+    }
+    if (d.length === largura * altura) return converterTons({ px: d, largura, altura }, bits, opc);
+    throw new Error(`o .bin ${largura}x${altura} deve ter ${largura * altura / 8 * bits} (${bits} bit) ou ${largura * altura} (8 bits) bytes, tem ${d.length}`);
+  }
+  if (bits !== 1) throw new Error("vetor C só no formato de 1 bit");
+  conferirTamanho(largura, altura, 1);
+  const texto = new TextDecoder().decode(conteudo).replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, "");
+  const v = [...texto.matchAll(/0x([0-9a-fA-F]{1,2})\b/g)].map(m => parseInt(m[1], 16));
+  if (v.length !== largura * altura / 8) throw new Error(`o vetor deve ter ${largura * altura / 8} bytes, tem ${v.length}`);
+  const dados = Uint8Array.from(v);
+  if (opc.inverter) for (let i = 0; i < dados.length; i++) dados[i] ^= 0xff;
+  return { dados, largura, altura, bits: 1 };
+}
+
+function converterTons(img, bits, opc) {
+  const dados = bits === 2
+    ? empacotarNiveis(pontilharNiveis(img, opc.niveis, opc.inverter))
+    : para1bit(img, opc.inverter, opc.limiar, opc.ganho);
+  return { dados, largura: img.largura, altura: img.altura, bits };
+}
+
+// desenha a prévia: nível 3 = preto, níveis 1 e 2 = cinzas proporcionais
+function desenharPrevia(canvas, bmp, niveis) {
+  const { dados, largura: L, altura: A, bits } = bmp;
+  canvas.width = L; canvas.height = A;
+  const x = canvas.getContext("2d"), im = x.createImageData(L, A), d = im.data;
+  const v = [0, niveis[0], niveis[1], 1], tons = v.map(e => Math.round(255 * (1 - e)));
+  const bpl = L / 8;
+  for (let y = 0; y < A; y++) for (let i = 0; i < L; i++) {
+    const m = 0x80 >> (i & 7);
+    let n;
+    if (bits === 1) n = dados[y * bpl + (i >> 3)] & m ? 3 : 0;
+    else n = (dados[2 * y * bpl + (i >> 3)] & m ? 1 : 0) | (dados[(2 * y + 1) * bpl + (i >> 3)] & m ? 2 : 0);
+    const t = tons[n], k = (y * L + i) * 4;
+    d[k] = d[k + 1] = d[k + 2] = t; d[k + 3] = 255;
+  }
+  x.putImageData(im, 0, 0);
+}
+
+// ---------------------------------------------------------------------------
+// Serial (Web Serial API) com XON/XOFF feito aqui
+// ---------------------------------------------------------------------------
+class Impressora {
+  constructor() {
+    this.port = null; this.writer = null; this.reader = null;
+    this.pausado = false; this.linha = ""; this.esperas = []; this.retomar = [];
+    this.baud = 38400;
+  }
+  get conectada() { return !!this.writer; }
+
+  async conectar(baud) {
+    this.baud = baud;
+    this.port = await navigator.serial.requestPort();
+    await this.port.open({ baudRate: baud, dataBits: 8, stopBits: 1, parity: "none", flowControl: "none" });
+    this.writer = this.port.writable.getWriter();
+    this.fechando = false; this.pausado = false; this.linha = "";
+    this.leitura = this.lerSempre();
+  }
+
+  async desconectar() {
+    this.fechando = true;
+    try { if (this.reader) await this.reader.cancel(); } catch (e) {}
+    try { await this.leitura; } catch (e) {}
+    try { this.writer.releaseLock(); } catch (e) {}
+    try { await this.port.close(); } catch (e) {}
+    this.writer = null; this.port = null;
+    this.retomar.splice(0).forEach(f => f());
+  }
+
+  async lerSempre() {
+    while (this.port && this.port.readable && !this.fechando) {
+      this.reader = this.port.readable.getReader();
+      try {
+        for (;;) {
+          const { value, done } = await this.reader.read();
+          if (done) break;
+          this.receber(value);
+        }
+      } catch (e) {
+        if (!this.fechando) log("! erro de leitura: " + e.message);
+      } finally {
+        this.reader.releaseLock(); this.reader = null;
+      }
+    }
+  }
+
+  receber(bytes) {
+    for (const b of bytes) {
+      if (b === XOFF) { this.pausado = true; continue; }
+      if (b === XON) { this.pausado = false; this.retomar.splice(0).forEach(f => f()); continue; }
+      if (b === 0x0a) {
+        const l = this.linha.replace(/\r/g, "").trim();
+        this.linha = "";
+        if (l) { log("< " + l); this.esperas.slice().forEach(w => w(l)); }
+      } else if (b !== 0x0d) this.linha += String.fromCharCode(b);
+    }
+  }
+
+  esperar(palavras, ms) {
+    return new Promise(res => {
+      let t;
+      const fim = v => {
+        clearTimeout(t);
+        const i = this.esperas.indexOf(w);
+        if (i >= 0) this.esperas.splice(i, 1);
+        res(v);
+      };
+      const w = l => { if (palavras.some(p => l.startsWith(p))) fim(l); };
+      t = setTimeout(() => fim(null), ms);
+      this.esperas.push(w);
+    });
+  }
+
+  // Envia com ritmo controlado: no máximo ~32 bytes "no fio" à frente, para
+  // que um XOFF da impressora (buffer de 512, XOFF acima de 384) seja
+  // respeitado mesmo com o atraso do adaptador USB.
+  async escrever(dados, progresso) {
+    if (!this.writer) throw new Error("impressora desconectada");
+    const msPorByte = 10000 / this.baud, BLOCO = 16, LIMITE = 32;
+    let enviado = 0, tFim = performance.now();
+    while (enviado < dados.length) {
+      if (!this.writer) throw new Error("impressora desconectada");
+      if (this.pausado) {
+        const ate = Date.now() + 30000;
+        while (this.pausado && this.writer) {
+          await Promise.race([new Promise(r => this.retomar.push(r)), dormir(500)]);
+          if (Date.now() > ate) throw new Error("a impressora não liberou o envio (XOFF por 30 s)");
+        }
+        tFim = performance.now();
+        continue;
+      }
+      const agora = performance.now();
+      const noFio = Math.max(0, tFim - agora) / msPorByte;
+      if (noFio > LIMITE) { await dormir((noFio - LIMITE) * msPorByte); continue; }
+      const pedaco = dados.subarray(enviado, enviado + BLOCO);
+      await this.writer.write(pedaco);
+      enviado += pedaco.length;
+      tFim = Math.max(tFim, agora) + pedaco.length * msPorByte;
+      if (progresso) progresso(enviado, dados.length);
+    }
+    const resta = tFim - performance.now();
+    if (resta > 0) await dormir(resta);
+  }
+
+  async comando(bytes, palavras = ["OK", "ERRO"], ms = 5000) {
+    const espera = this.esperar(palavras, ms);
+    await this.escrever(Uint8Array.from([ESC, ...bytes]));
+    const r = await espera;
+    if (r === null) throw new Error("sem resposta da impressora");
+    if (r.startsWith("ERRO") || r.startsWith("CANCELADO")) throw new Error(r);
+    return r;
+  }
+
+  async enviarBitmap(bmp, slot, progresso) {
+    const { dados, largura: L, altura: A, bits } = bmp;
+    const cab = Uint8Array.from([ESC, (bits === 2 ? "Q" : "G").charCodeAt(0), letraSlot(slot),
+      L & 255, L >> 8, A & 255, A >> 8]);
+    let espera = this.esperar(["PRONTO", "ERRO"], 15000);
+    await this.escrever(cab);
+    let r = await espera;
+    if (!r || !r.startsWith("PRONTO")) throw new Error(r || "a impressora não respondeu PRONTO");
+    espera = this.esperar(["OK", "ERRO"], 15000 + dados.length * 20000 / this.baud);
+    await this.escrever(dados, progresso);
+    r = await espera;
+    if (!r || !r.startsWith("OK")) throw new Error(r || "falha ao gravar o bitmap");
+  }
+
+  async texto(t) {
+    const d = new TextEncoder().encode(t.replace(/\r\n?/g, "\n").replace(/\r/g, ""));
+    const tudo = new Uint8Array(d.length + 1);
+    tudo.set(d); tudo[d.length] = 0x0d;
+    await this.escrever(tudo);
+    await dormir(200);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Interface
+// ---------------------------------------------------------------------------
+const imp = new Impressora();
+let fonteAtual = null;      // { tipo: "img", img } ou { tipo: "bruto", nome, conteudo }
+let bitmap = null;          // { dados, largura, altura, bits }
+let nomeBase = "bitmap";
+let ocupado = false;
+let estadoSlots = "0".repeat(NUM_SLOTS);
+
+const CAMPOS = ["baud", "tamanho", "modo", "largura", "altura", "girar", "inverter", "ganho",
+  "limiar", "nivel1", "nivel2", "slot", "fonte", "zoom"];
+function salvarPrefs() {
+  try {
+    const p = {};
+    for (const id of CAMPOS) { const el = $(id); p[id] = el.type === "checkbox" ? el.checked : el.value; }
+    localStorage.setItem("impressora-termica", JSON.stringify(p));
+  } catch (e) {}
+}
+function carregarPrefs() {
+  try {
+    const p = JSON.parse(localStorage.getItem("impressora-termica") || "{}");
+    for (const id of CAMPOS) if (id in p) {
+      const el = $(id);
+      if (el.type === "checkbox") el.checked = p[id]; else el.value = p[id];
+    }
+  } catch (e) {}
+}
+
+function montarSlots() {
+  for (const id of ["slot", "slot2"]) {
+    const sel = $(id), atual = sel.value;
+    sel.innerHTML = "";
+    for (let s = 0; s < NUM_SLOTS; s++) {
+      const e = estadoSlots[s];
+      const o = document.createElement("option");
+      o.value = s;
+      o.textContent = `${s}${s > 9 ? " (" + "0123456789ABCDEF"[s] + ")" : ""}${e === "1" ? " · 1 bit" : e === "2" ? " · cinza" : ""}`;
+      sel.appendChild(o);
+    }
+    if (atual !== "") sel.value = atual;
+  }
+  $("slots").innerHTML = [...estadoSlots].map((e, s) =>
+    `<span class="${e === "1" ? "b1" : e === "2" ? "b2" : ""}">${s}</span>`).join("");
+}
+
+function opcoes() {
+  const n1 = parseFloat($("nivel1").value), n2 = parseFloat($("nivel2").value);
+  if (!(0 < n1 && n1 < n2 && n2 < 1)) throw new Error("níveis: use 0 < nível 1 < nível 2 < 1");
+  const lim = $("limiar").value.trim();
+  return {
+    bits: parseInt($("modo").value, 10),
+    inverter: $("inverter").checked,
+    limiar: lim === "" ? null : Math.max(0, Math.min(255, parseInt(lim, 10))),
+    ganho: parseFloat($("ganho").value) || 0,
+    niveis: [n1, n2],
+    girar: $("girar").value,
+  };
+}
+
+function tamanhoEscolhido() {
+  const t = $("tamanho").value;
+  if (t === "grande") return [LARGURA_MAX, 0];
+  if (t === "classico") return [320, 240];
+  return [parseInt($("largura").value, 10) || 0, parseInt($("altura").value, 10) || 0];
+}
+
+function atualizarVisibilidade() {
+  $("persCampos").classList.toggle("oculto", $("tamanho").value !== "pers");
+  const cinza = $("modo").value === "2";
+  document.querySelectorAll(".so1").forEach(e => e.classList.toggle("oculto", cinza));
+  document.querySelectorAll(".so2").forEach(e => e.classList.toggle("oculto", !cinza));
+  $("previa").style.width = $("zoom").checked ? bitmap ? bitmap.largura + "px" : "" : "";
+}
+
+function converter() {
+  atualizarVisibilidade();
+  salvarPrefs();
+  if (!fonteAtual) return;
+  try {
+    const opc = opcoes();
+    const [L, A] = tamanhoEscolhido();
+    if (fonteAtual.tipo === "regua") bitmap = reguaCinza(opc.niveis);
+    else if (fonteAtual.tipo === "bruto")
+      bitmap = carregarBruto(fonteAtual.nome, fonteAtual.conteudo, L, A, opc.bits, opc);
+    else bitmap = converterTons(prepararImagem(fonteAtual.img, L, A, opc.bits, opc.girar), opc.bits, opc);
+    desenharPrevia($("previa"), bitmap, opc.niveis);
+    const seg = bitmap.dados.length * 10 / parseInt($("baud").value, 10);
+    $("info").textContent = `${bitmap.largura} x ${bitmap.altura} · ${bitmap.bits === 2 ? "cinza 2 bits" : "1 bit"} · ` +
+      `${bitmap.dados.length.toLocaleString("pt-BR")} bytes · ${(bitmap.largura / 8).toFixed(0)} x ${(bitmap.altura / 8).toFixed(0)} mm · ` +
+      `envio ≈ ${Math.ceil(seg)} s`;
+  } catch (e) {
+    bitmap = null;
+    $("info").textContent = "Erro: " + e.message;
+    const c = $("previa"); c.width = 384; c.height = 1;
+  }
+  atualizarVisibilidade();
+  atualizarBotoes();
+}
+
+function atualizarBotoes() {
+  const con = imp.conectada && !ocupado;
+  for (const id of ["imprimirTexto", "guardarTexto", "reimprimirTexto", "aplicarDens", "aplicarPulsos",
+      "imprimirSlot", "verSlot", "calibrar", "status"]) $(id).disabled = !con;
+  $("enviarImg").disabled = $("enviarSo").disabled = !con || !bitmap;
+  $("baixarBin").disabled = $("baixarPng").disabled = !bitmap;
+  $("regua").disabled = ocupado;
+  $("conectar").disabled = ocupado || !("serial" in navigator);
+  $("conectar").textContent = imp.conectada ? "Desconectar" : "Conectar";
+  $("ponto").classList.toggle("on", imp.conectada);
+  $("estado").textContent = imp.conectada ? (ocupado ? "trabalhando..." : "conectada") : "desconectada";
+}
+
+async function tarefa(fn) {
+  if (ocupado) return;
+  ocupado = true; atualizarBotoes();
+  try { await fn(); }
+  catch (e) { log("! " + e.message); }
+  finally { ocupado = false; atualizarBotoes(); }
+}
+
+function progresso(feito, total) {
+  const p = Math.floor(feito * 100 / total);
+  $("progresso").style.width = p + "%";
+  $("progressoTxt").textContent = `enviando ${p}% (${feito.toLocaleString("pt-BR")} de ${total.toLocaleString("pt-BR")} bytes)`;
+}
+
+function lerEstado(r) {
+  const pega = re => { const m = r.match(re); return m ? m[1] : null; };
+  const f = pega(/FONTE=(\d)/), d = pega(/DENSIDADE=(\d)/), e = pega(/DENS_BMP=(\d)/);
+  const s = pega(/SLOTS=([0-2]{16})/), c = r.match(/CINZA=(\d+)\/(\d+)/);
+  if (f !== null) $("fonte").value = f;
+  if (d !== null) $("dens").value = d;
+  if (e !== null) $("densBmp").value = e;
+  if (c) { $("curto").value = c[1]; $("longo").value = c[2]; }
+  if (s) { estadoSlots = s; montarSlots(); }
+}
+const pedirEstado = async () => lerEstado(await imp.comando([0x53], ["FONTE"], 3000));
+
+async function enviarImagem(imprimir) {
+  const slot = parseInt($("slot").value, 10);
+  log(`> bitmap ${bitmap.largura}x${bitmap.altura} ${bitmap.bits === 2 ? "cinza" : "1 bit"} no slot ${slot}`);
+  const t0 = performance.now();
+  progresso(0, bitmap.dados.length);
+  await imp.enviarBitmap(bitmap, slot, progresso);
+  $("progressoTxt").textContent = `gravado em ${((performance.now() - t0) / 1000).toFixed(1)} s`;
+  estadoSlots = estadoSlots.slice(0, slot) + bitmap.bits + estadoSlots.slice(slot + 1);
+  montarSlots();
+  if (imprimir) {
+    log("> imprimir slot " + slot);
+    $("progressoTxt").textContent += " · imprimindo...";
+    await imp.comando([0x50, letraSlot(slot)], ["OK", "ERRO", "CANCELADO"], 180000);
+    $("progressoTxt").textContent = "pronto";
+  }
+}
+
+async function enviarTexto(imprimir) {
+  const t = $("texto").value;
+  if (t.trim() === "") throw new Error("o texto está vazio");
+  log(`> fonte ${$("fonte").value}`);
+  await imp.comando([0x46, 0x30 + parseInt($("fonte").value, 10)]);
+  log(`> texto (${t.length} caracteres)`);
+  await imp.texto(t);
+  if (imprimir) { log("> imprimir texto"); await imp.comando([0x54], ["OK", "ERRO", "CANCELADO"], 120000); }
+}
+
+function baixar(blob, nome) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = nome;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+function abrirArquivo(arq) {
+  if (!arq) return;
+  nomeBase = arq.name.replace(/\.[^.]+$/, "") || "bitmap";
+  if (/\.(bin|h|c|txt)$/i.test(arq.name)) {
+    arq.arrayBuffer().then(buf => { fonteAtual = { tipo: "bruto", nome: arq.name, conteudo: buf }; converter(); });
+    return;
+  }
+  const img = new Image();
+  img.onload = () => { fonteAtual = { tipo: "img", img }; converter(); URL.revokeObjectURL(img.src); };
+  img.onerror = () => { $("info").textContent = "Não foi possível abrir essa imagem."; };
+  img.src = URL.createObjectURL(arq);
+}
+
+// eventos
+let atraso;
+const reconverter = () => { clearTimeout(atraso); atraso = setTimeout(converter, 120); };
+for (const id of ["tamanho", "modo", "largura", "altura", "girar", "inverter", "ganho", "limiar",
+    "nivel1", "nivel2"]) { $(id).addEventListener("input", reconverter); $(id).addEventListener("change", reconverter); }
+$("zoom").addEventListener("change", () => { atualizarVisibilidade(); salvarPrefs(); });
+$("slot").addEventListener("change", () => { $("slot2").value = $("slot").value; salvarPrefs(); });
+$("fonte").addEventListener("change", salvarPrefs);
+$("baud").addEventListener("change", () => { salvarPrefs(); converter(); });
+$("arquivo").addEventListener("change", e => abrirArquivo(e.target.files[0]));
+const zona = $("soltar");
+zona.addEventListener("dragover", e => { e.preventDefault(); zona.classList.add("ativo"); });
+zona.addEventListener("dragleave", () => zona.classList.remove("ativo"));
+zona.addEventListener("drop", e => { e.preventDefault(); zona.classList.remove("ativo"); abrirArquivo(e.dataTransfer.files[0]); });
+document.addEventListener("paste", e => {
+  const item = [...(e.clipboardData?.items || [])].find(i => i.type.startsWith("image/"));
+  if (item) abrirArquivo(new File([item.getAsFile()], "colado.png", { type: item.type }));
+});
+$("texto").addEventListener("input", () => { $("textoInfo").textContent = `${$("texto").value.length} / 480`; });
+
+$("regua").addEventListener("click", () => {
+  fonteAtual = { tipo: "regua" }; nomeBase = "regua_cinza";
+  $("modo").value = "2"; converter();
+  log("régua de cinza pronta; escolha o slot e envie");
+});
+$("baixarBin").addEventListener("click", () => baixar(new Blob([bitmap.dados]), nomeBase + ".bin"));
+$("baixarPng").addEventListener("click", () => $("previa").toBlob(b => baixar(b, nomeBase + ".png")));
+
+$("conectar").addEventListener("click", () => tarefa(async () => {
+  if (imp.conectada) { await imp.desconectar(); log("desconectada"); return; }
+  try { await imp.conectar(parseInt($("baud").value, 10)); }
+  catch (e) { if (e.name === "NotFoundError") return; throw e; }
+  log("conectada a " + imp.baud + " baud");
+  await dormir(150);
+  try { await pedirEstado(); } catch (e) { log("! a impressora não respondeu ao ESC S (confira a velocidade)"); }
+}));
+$("enviarImg").addEventListener("click", () => tarefa(() => enviarImagem(true)));
+$("enviarSo").addEventListener("click", () => tarefa(() => enviarImagem(false)));
+$("imprimirTexto").addEventListener("click", () => tarefa(() => enviarTexto(true)));
+$("guardarTexto").addEventListener("click", () => tarefa(() => enviarTexto(false)));
+$("reimprimirTexto").addEventListener("click", () => tarefa(async () => {
+  log("> imprimir texto"); await imp.comando([0x54], ["OK", "ERRO", "CANCELADO"], 120000);
+}));
+$("aplicarDens").addEventListener("click", () => tarefa(async () => {
+  const d = Math.max(0, Math.min(9, parseInt($("dens").value, 10) || 0));
+  const e = Math.max(0, Math.min(9, parseInt($("densBmp").value, 10) || 0));
+  log(`> densidade texto ${d}, bitmap ${e}`);
+  await imp.comando([0x44, 0x30 + d]);
+  await imp.comando([0x45, 0x30 + e]);
+  await pedirEstado();
+}));
+$("aplicarPulsos").addEventListener("click", () => tarefa(async () => {
+  const c = parseInt($("curto").value, 10), l = parseInt($("longo").value, 10);
+  if (!(c >= 152 && c <= 896 && l >= 152 && l <= 896)) throw new Error("pulsos de 152 a 896 µs");
+  const txt = String(c).padStart(3, "0") + String(l).padStart(3, "0");
+  log(`> pulsos do cinza ${c}/${l} µs`);
+  await imp.comando([0x4b, ...new TextEncoder().encode(txt)]);
+  await pedirEstado();
+}));
+$("imprimirSlot").addEventListener("click", () => tarefa(async () => {
+  const s = parseInt($("slot2").value, 10);
+  log("> imprimir slot " + s);
+  await imp.comando([0x50, letraSlot(s)], ["OK", "ERRO", "CANCELADO"], 180000);
+}));
+$("verSlot").addEventListener("click", () => tarefa(async () => {
+  const s = parseInt($("slot2").value, 10);
+  log("> ver slot " + s + " no display");
+  await imp.comando([0x56, letraSlot(s)], ["OK", "ERRO"], 5000);
+}));
+$("calibrar").addEventListener("click", () => tarefa(async () => {
+  log("> régua do DST"); await imp.comando([0x43], ["OK", "ERRO", "CANCELADO"], 120000);
+}));
+$("status").addEventListener("click", () => tarefa(pedirEstado));
+
+if ("serial" in navigator) {
+  navigator.serial.addEventListener("disconnect", e => {
+    if (imp.port && e.target === imp.port) { imp.desconectar().then(() => { log("! adaptador desconectado"); atualizarBotoes(); }); }
+  });
+} else $("semSerial").hidden = false;
+
+carregarPrefs();
+montarSlots();
+converter();
+atualizarBotoes();
+</script>
+</body>
+</html>
